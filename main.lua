@@ -1,144 +1,128 @@
-	if catBtn then
-		setStatus("Selecting " .. cat)
-		triggerGuiButton(catBtn)
-		task.wait(0.55)
-	end
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 
-	local shop = getUpgradeShopGui()
-	local buyBtn = findBuyButton(shop)
-	local bought, lowRight, lowLeft = false, nil, nil
-	if buyBtn and shop and shop.Visible then
-		setStatus("Scanning " .. cat)
-		bought, lowRight = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Right", true), coins)
-		if not bought then
-			bought, lowLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left", true), coins)
-		end
-		local lowest = lowRight
-		if lowLeft and (not lowest or lowLeft < lowest) then
-			lowest = lowLeft
-		end
-		if cat == "Backpack" then
-			if bought then runtime.minBpCost = nil else runtime.minBpCost = lowest end
-		elseif cat == "Shovel" then
-			if bought then runtime.minShCost = nil else runtime.minShCost = lowest end
-		end
-	end
-	return bought
+local player = Players.LocalPlayer
+if not player then
+	repeat
+		task.wait(0.1)
+		player = Players.LocalPlayer
+	until player
 end
 
-task.spawn(function()
-	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		local okTick, tickErr = pcall(function()
-			local now = os.clock()
-			local char = player.Character
-			local root = getRootPart()
-			if not root then
-				setStatus("Waiting Character...")
-				return
+local playerGui = player:WaitForChild("PlayerGui")
+
+local function resolveUiParent()
+	local hui = nil
+	pcall(function()
+		if typeof(gethui) == "function" then
+			local g = gethui()
+			if typeof(g) == "Instance" then
+				hui = g
 			end
-
-			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
-				if isBackpackFull() then
-					runtime.busy = true
-					local prevCF = root.CFrame
-					local sellCF, sellInst = findNearestWorkspaceHut("SellHut", root.Position)
-					if sellCF then
-						setStatus("Selling")
-						moveToCFrame(sellCF, sellInst, true)
-						local waitStart = os.clock()
-						while runtime.active and isBackpackFull() and (os.clock() - waitStart) < 3 do
-							zeroCharacterVelocities(player.Character, getRootPart())
-							fireTouchOnce(sellInst)
-							task.wait(0.35)
-						end
-						setStatus("Returning")
-						moveToCFrame(prevCF, nil, false)
-						runtime.sellCooldownUntil = os.clock() + 3
-					else
-						setStatus("SellHut Not Found")
-						runtime.sellCooldownUntil = os.clock() + 2
-					end
-					runtime.busy = false
-				else
-					setStatus("Auto Sell: Ready")
-				end
-			end
-
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
-				local coins = getPlayerCoins()
-				if not coins or coins <= 0 or not canAffordAnyKnownUpgrade(coins) then
-					setStatus("Not Enough Coins")
-					runtime.upgradeCooldownUntil = os.clock() + 1.5
-				else
-					local cat = chooseCategoryToCheck(coins)
-					if not cat then
-						setStatus("Not Enough Coins")
-						runtime.upgradeCooldownUntil = os.clock() + 1.5
-					else
-						runtime.busy = true
-						local prevCF = root.CFrame
-						local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
-
-						if hutCF then
-							setStatus("Going Hut -> " .. cat)
-							moveToCFrame(hutCF, hutInst, true)
-
-							local g = getMainGui()
-							local catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
-							local shop = getUpgradeShopGui()
-
-							if not (shop and shop.Visible) and not (catFrame and catFrame.Visible) then
-								for _ = 1, 5 do
-									if not runtime.active or not runtime.autoUpgrade then
-										break
-									end
-									zeroCharacterVelocities(player.Character, getRootPart())
-									shop = getUpgradeShopGui()
-									catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
-									if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
-										break
-									end
-									fireTouchOnce(hutInst)
-									task.wait(0.25)
-								end
-							end
-
-							local bought = false
-							if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
-								bought = openAndScanCategory(cat, coins)
-								if not bought and cat == "Shovel" and runtime.minBpCost and coins >= runtime.minBpCost then
-									closeShopOnce()
-									task.wait(0.25)
-									bought = openAndScanCategory("Backpack", coins)
-								elseif not bought and cat == "Backpack" and runtime.minShCost and coins >= runtime.minShCost then
-									closeShopOnce()
-									task.wait(0.25)
-									bought = openAndScanCategory("Shovel", coins)
-								end
-							end
-
-							closeShopOnce()
-							setStatus("Returning")
-							moveToCFrame(prevCF, nil, false)
-							runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 3.5)
-						else
-							setStatus("UpgradeHut Not Found")
-							runtime.upgradeCooldownUntil = os.clock() + 2
-						end
-						runtime.busy = false
-					end
-				end
-			end
-
-			if not runtime.busy and not runtime.autoSell and not runtime.autoUpgrade then
-				setStatus("Idle")
-			end
-		end)
-
-		if not okTick then
-			runtime.busy = false
-			setStatus("Error: " .. tostring(tickErr))
 		end
-		task.wait(0.25)
+	end)
+	if hui then
+		return hui
 	end
-end)
+	local coreOk = false
+	pcall(function()
+		if CoreGui and CoreGui.Name then
+			coreOk = true
+		end
+	end)
+	if coreOk then
+		return CoreGui
+	end
+	return playerGui
+end
+
+local uiParent = resolveUiParent()
+
+if _G.SandHubRuntime then
+	pcall(function()
+		_G.SandHubRuntime.active = false
+	end)
+end
+
+for _, container in ipairs({ uiParent, playerGui, CoreGui }) do
+	pcall(function()
+		for _, child in ipairs(container:GetChildren()) do
+			if string.find(child.Name, "SandHubUI_", 1, true) then
+				child:Destroy()
+			end
+		end
+	end)
+end
+
+local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
+local runtime = {
+	active = true,
+	tag = sessionTag,
+	autoSell = false,
+	autoUpgrade = false,
+	busy = false,
+	sellCooldownUntil = 0,
+	upgradeCooldownUntil = 0,
+	minBpCost = nil,
+	minShCost = nil,
+}
+_G.SandHubRuntime = runtime
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SandHubUI_" .. sessionTag
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 999999
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = uiParent
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(245, 172)
+mainFrame.Position = UDim2.fromOffset(110, 80)
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
+mainFrame.BorderSizePixel = 0
+mainFrame.ZIndex = 2
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+
+local titleBar = Instance.new("TextLabel")
+titleBar.Size = UDim2.new(1, -65, 0, 34)
+titleBar.Position = UDim2.fromOffset(10, 0)
+titleBar.BackgroundTransparency = 1
+titleBar.Text = "SAND AUTO HUB"
+titleBar.TextColor3 = Color3.new(1, 1, 1)
+titleBar.Font = Enum.Font.GothamBold
+titleBar.TextSize = 13
+titleBar.TextXAlignment = Enum.TextXAlignment.Left
+titleBar.Active = true
+titleBar.ZIndex = 3
+titleBar.Parent = mainFrame
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(24, 24)
+minBtn.Position = UDim2.new(1, -54, 0, 5)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 52, 68)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.AutoButtonColor = true
+minBtn.Active = true
+minBtn.ZIndex = 6
+minBtn.Parent = mainFrame
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(24, 24)
+closeBtn.Position = UDim2.new(1, -28, 0, 5)
+closeBtn.BackgroundColor3 = Color3.fromRGB(170, 50, 55)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.AutoButtonColor = true
+closeBtn.Active = true
+closeBtn.ZIndex = 6
+closeBtn.Parent = mainFrame
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
