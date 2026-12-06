@@ -3,6 +3,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -404,24 +405,47 @@ local function isBackpackFull()
 	return fullPopup and fullPopup:IsA("GuiObject") and fullPopup.Visible or false
 end
 
-local function fireGuiControl(guiObj)
+-- Real click helper so Left/Right/Buy triggers UI rendering and events reliably
+local function realClick(guiObj)
 	if not guiObj then
 		return false
 	end
+
+	local fired = false
+
+	if guiObj:IsA("GuiObject") and VirtualInputManager then
+		local pos = guiObj.AbsolutePosition
+		local size = guiObj.AbsoluteSize
+		local x = pos.X + (size.X * 0.5)
+		local y = pos.Y + (size.Y * 0.5)
+		local inset = game:GetService("GuiService"):GetGuiInset()
+		local clickX = x + inset.X
+		local clickY = y + inset.Y
+
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
+			task.wait(0.05)
+			VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, false, game, 1)
+			fired = true
+		end)
+	end
+
 	if guiObj:IsA("GuiButton") then
 		for _, conn in ipairs(getconnections and getconnections(guiObj.MouseButton1Click) or {}) do
 			pcall(function()
 				conn:Fire()
+				fired = true
 			end)
 		end
 		for _, conn in ipairs(getconnections and getconnections(guiObj.Activated) or {}) do
 			pcall(function()
 				conn:Fire()
+				fired = true
 			end)
 		end
-		return true
 	end
-	return false
+
+	return fired
 end
 
 local function parseNumber(text)
@@ -586,7 +610,7 @@ local function closeShopIfOpen(gui)
 				local n = string.lower(desc.Name)
 				local t = string.lower(desc.Text)
 				if n == "back" or n == "close" or n == "x" or t == "back" or t == "x" then
-					fireGuiControl(desc)
+					realClick(desc)
 					break
 				end
 			end
@@ -620,10 +644,11 @@ local function openExactCategoryAndBuy(categoryName)
 	local prevSnap = getBuyButtonSnapshot(buyBtn)
 	local prevTitle = getDisplayedItemName(upgradeShop)
 	if catBtn then
-		fireGuiControl(catBtn)
+		realClick(catBtn)
 		waitForPriceAndRender(upgradeShop, buyBtn, prevSnap, prevTitle, 1.2)
 	end
 
+	-- Click Right or Left to render each item's coin price and check affordability
 	local boughtAny = false
 	for _ = 1, 14 do
 		coins = getPlayerCoins() or coins
@@ -633,7 +658,7 @@ local function openExactCategoryAndBuy(categoryName)
 		if not equipped and cost and cost > 0 and coins >= cost and buyBtn.Visible then
 			setStatus("Buying (" .. tostring(cost) .. ")", Color3.fromRGB(130, 225, 170))
 			task.wait(0.25)
-			fireGuiControl(buyBtn)
+			realClick(buyBtn)
 			task.wait(0.5)
 			boughtAny = true
 			break
@@ -641,12 +666,12 @@ local function openExactCategoryAndBuy(categoryName)
 
 		prevSnap = getBuyButtonSnapshot(buyBtn)
 		prevTitle = getDisplayedItemName(upgradeShop)
-		local stepBtn = rightBtn or leftBtn
+		local stepBtn = (cost and coins < cost and leftBtn) or rightBtn or leftBtn
 		if not stepBtn then
 			break
 		end
-		setStatus("Checking " .. categoryName .. "...", Color3.fromRGB(145, 195, 255))
-		fireGuiControl(stepBtn)
+		setStatus("Clicking " .. stepBtn.Name .. "...", Color3.fromRGB(145, 195, 255))
+		realClick(stepBtn)
 		waitForPriceAndRender(upgradeShop, buyBtn, prevSnap, prevTitle, 1.0)
 	end
 
@@ -665,10 +690,10 @@ local function tryAutoRebirth()
 		or (sgGui and sgGui:FindFirstChild("Rebirth") and sgGui.Rebirth:FindFirstChild("Rebirth"))
 
 	if btn and btn:IsA("GuiObject") and btn.Visible then
-		fireGuiControl(btn)
+		realClick(btn)
 		task.wait(0.2)
 		if confirmBtn and confirmBtn:IsA("GuiObject") and confirmBtn.Visible then
-			fireGuiControl(confirmBtn)
+			realClick(confirmBtn)
 		end
 		setStatus("Triggered Rebirth", Color3.fromRGB(165, 195, 255))
 	end
