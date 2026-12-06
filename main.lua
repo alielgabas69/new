@@ -275,17 +275,16 @@ local function clickBtn(obj)
 		b:Activate()
 	end)
 	if typeof(firesignal) == "function" then
-		pcall(function()
-			firesignal(b.MouseButton1Click)
-		end)
-		pcall(function()
-			firesignal(b.Activated)
-		end)
+		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Up", "MouseButton1Click", "Activated" }) do
+			pcall(function()
+				firesignal(b[sigName])
+			end)
+		end
 	end
 	if typeof(getconnections) == "function" then
-		for _, sig in ipairs({ b.MouseButton1Click, b.Activated }) do
+		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Up", "MouseButton1Click", "Activated" }) do
 			pcall(function()
-				for _, conn in ipairs(getconnections(sig)) do
+				for _, conn in ipairs(getconnections(b[sigName])) do
 					conn:Fire()
 				end
 			end)
@@ -299,7 +298,30 @@ local function getRoot()
 	return ch and ch:FindFirstChild("HumanoidRootPart")
 end
 
-local function tp(cf)
+local function touchPartsAround(targetInst)
+	local r = getRoot()
+	if not r or not targetInst or typeof(firetouchinterest) ~= "function" then
+		return
+	end
+	local parts = {}
+	if targetInst:IsA("BasePart") then
+		table.insert(parts, targetInst)
+	end
+	for _, d in ipairs(targetInst:GetDescendants()) do
+		if d:IsA("BasePart") then
+			table.insert(parts, d)
+		end
+	end
+	for _, p in ipairs(parts) do
+		pcall(function()
+			firetouchinterest(r, p, 0)
+			task.wait(0.05)
+			firetouchinterest(r, p, 1)
+		end)
+	end
+end
+
+local function tp(cf, targetInst)
 	local r = getRoot()
 	if not r or not cf then
 		return
@@ -308,19 +330,20 @@ local function tp(cf)
 	if hum then
 		hum.Sit = false
 	end
-	r.Anchored = true
 	r.AssemblyLinearVelocity = Vector3.zero
 	r.AssemblyAngularVelocity = Vector3.zero
 	r.CFrame = cf + Vector3.new(0, 1.5, 0)
-	task.wait(0.15)
-	r.Anchored = false
+	task.wait(0.1)
+	if targetInst then
+		touchPartsAround(targetInst)
+	end
 	if hum then
-		hum:MoveTo(r.Position + Vector3.new(0.1, 0, 0.1))
+		hum:MoveTo(r.Position + Vector3.new(0.5, 0, 0))
 	end
 end
 
 local function getCF(inst, y)
-	y = y or 4
+	y = y or 2.5
 	if not inst then
 		return nil
 	end
@@ -333,22 +356,23 @@ local function getCF(inst, y)
 	return nil
 end
 
-local function nearestCF(list, pos)
-	local best, dist = nil, math.huge
+local function nearestTarget(list, pos)
+	local bestCF, bestInst, dist = nil, nil, math.huge
 	for _, o in ipairs(list) do
-		local cf = getCF(o, 4)
+		local cf = getCF(o, 2.5)
 		if cf then
 			local d = (cf.Position - pos).Magnitude
 			if d < dist then
 				dist = d
-				best = cf
+				bestCF = cf
+				bestInst = o
 			end
 		end
 	end
-	return best
+	return bestCF, bestInst
 end
 
-local function getSellCF(pos)
+local function getSellTarget(pos)
 	local ch = workspace:GetChildren()
 	local list = {}
 	for _, i in ipairs(SELL_INDICES) do
@@ -366,10 +390,10 @@ local function getSellCF(pos)
 	if h then
 		table.insert(list, h)
 	end
-	return nearestCF(list, pos)
+	return nearestTarget(list, pos)
 end
 
-local function getUpgradeCF(pos)
+local function getUpgradeTarget(pos)
 	local ch = workspace:GetChildren()
 	local list = {}
 	for _, i in ipairs(UPGRADE_INDICES) do
@@ -387,25 +411,12 @@ local function getUpgradeCF(pos)
 	if h then
 		table.insert(list, h)
 	end
-	return nearestCF(list, pos)
+	return nearestTarget(list, pos)
 end
 
 local function isFull()
 	local p = playerGui:FindFirstChild("Gui") and playerGui.Gui:FindFirstChild("Popups") and playerGui.Gui.Popups:FindFirstChild("BackpackFull")
 	return p and p:IsA("GuiObject") and p.Visible or false
-end
-
-local function waitForVisibleGui(parent, childName, timeout)
-	local elapsed = 0
-	while elapsed < timeout do
-		local obj = parent and parent:FindFirstChild(childName)
-		if obj and obj:IsA("GuiObject") and obj.Visible then
-			return obj
-		end
-		task.wait(0.1)
-		elapsed += 0.1
-	end
-	return parent and parent:FindFirstChild(childName)
 end
 
 local function getCatBtn(name)
@@ -471,188 +482,4 @@ local function scanAndBuy(shop, buyBtn, dirBtn)
 	local function check()
 		local coins = getCoins()
 		local cost = getBuyCost(buyBtn)
-		if cost and cost > 0 then
-			if not low or cost < low then
-				low = cost
-			end
-			if coins and coins >= cost and buyBtn.Visible then
-				setStatus("Buying (" .. tostring(cost) .. ")")
-				task.wait(0.3)
-				clickBtn(buyBtn)
-				task.wait(0.6)
-				return true
-			end
-		end
-		return false
-	end
-	if check() then
-		return true, low
-	end
-	if not dirBtn then
-		return false, low
-	end
-	for _ = 1, 12 do
-		if not control.running then
-			break
-		end
-		local prev = snapShop(shop, buyBtn)
-		clickBtn(dirBtn)
-		task.wait(0.45)
-		if snapShop(shop, buyBtn) == prev then
-			break
-		end
-		if check() then
-			return true, low
-		end
-	end
-	return false, low
-end
-
-local function closeShops()
-	local g = playerGui:FindFirstChild("Gui")
-	if not g then
-		return
-	end
-	for _, name in ipairs({ "UpgradeShop", "SelectUpgradeCategory" }) do
-		local f = g:FindFirstChild(name)
-		if f and f:IsA("GuiObject") and f.Visible then
-			for _, d in ipairs(f:GetDescendants()) do
-				if d:IsA("GuiButton") and (string.find(string.lower(d.Name), "back") or string.find(string.lower(d.Name), "close") or string.lower(d.Text) == "x") then
-					clickBtn(d)
-					break
-				end
-			end
-		end
-	end
-end
-
-local function chooseCat(coins)
-	if not coins or coins <= 0 then
-		return nil
-	end
-	local bp = state.minBackpackCost
-	local sh = state.minShovelCost
-	local canBp = (bp and coins >= bp) or (not bp)
-	local canSh = (sh and coins >= sh) or (not sh)
-	if canBp and canSh then
-		if bp and sh then
-			return (bp <= sh) and "Backpack" or "Shovel"
-		end
-		return "Shovel"
-	elseif canSh then
-		return "Shovel"
-	elseif canBp then
-		return "Backpack"
-	end
-	return nil
-end
-
-task.spawn(function()
-	while control.running and sg.Parent do
-		pcall(function()
-			local root = getRoot()
-			if state.autoSell and root then
-				local full = isFull()
-				if full and not state.wasFull and not state.busy then
-					state.busy = true
-					state.wasFull = true
-					state.returnCFrame = root.CFrame + Vector3.new(0, 2, 0)
-					local scf = getSellCF(root.Position)
-					if scf then
-						setStatus("Selling")
-						tp(scf)
-					else
-						state.busy = false
-					end
-				elseif not full and state.wasFull then
-					state.wasFull = false
-					if state.returnCFrame then
-						setStatus("Returning")
-						tp(state.returnCFrame)
-						state.returnCFrame = nil
-					end
-					task.wait(0.3)
-					state.busy = false
-				end
-			end
-
-			if state.autoUpgrade and root and not state.busy and not state.wasFull then
-				local coins = getCoins()
-				local cat = chooseCat(coins)
-				if cat then
-					state.busy = true
-					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
-					local hcf = getUpgradeCF(root.Position)
-					if hcf then
-						setStatus("Going to Hut -> " .. cat)
-						tp(hcf)
-						local g = playerGui:FindFirstChild("Gui")
-						-- Wait up to 2.5s for SelectUpgradeCategory to open after touching hut
-						local catMenu = waitForVisibleGui(g, "SelectUpgradeCategory", 2.5)
-						if catMenu and catMenu.Visible then
-							setStatus("Selecting " .. cat)
-							local catBtn = getCatBtn(cat)
-							if catBtn then
-								clickBtn(catBtn)
-							end
-						end
-						-- Wait up to 2.0s for UpgradeShop to open
-						local shop = waitForVisibleGui(g, "UpgradeShop", 2.0)
-						local buyBtn = shop and shop:FindFirstChild("Buy")
-						local bought, lowR = false, nil
-						local lowL = nil
-						if buyBtn and shop and shop.Visible then
-							setStatus("Scanning " .. cat)
-							bought, lowR = scanAndBuy(shop, buyBtn, shop:FindFirstChild("Right"))
-							if not bought then
-								bought, lowL = scanAndBuy(shop, buyBtn, shop:FindFirstChild("Left"))
-							end
-							local lowest = lowR
-							if lowL and (not lowest or lowL < lowest) then
-								lowest = lowL
-							end
-							if cat == "Backpack" then
-								state.minBackpackCost = bought and nil or lowest
-							elseif cat == "Shovel" then
-								state.minShovelCost = bought and nil or lowest
-							end
-						else
-							setStatus("Shop UI didn't open")
-							task.wait(0.6)
-						end
-						closeShops()
-						task.wait(0.35)
-						setStatus("Returning")
-						tp(prevCF)
-						task.wait(0.4)
-					end
-					state.busy = false
-				end
-			end
-
-			if state.autoRebirth and not state.busy then
-				local coins = getCoins()
-				local need = getNeededRebirth()
-				if coins and need and need > 0 and coins >= need then
-					for _, g in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
-						local rb = g and g:FindFirstChild("Buttons") and g.Buttons:FindFirstChild("Rebirth")
-						local conf = g and g:FindFirstChild("Rebirth") and g.Rebirth:FindFirstChild("Rebirth")
-						if rb and rb:IsA("GuiObject") and rb.Visible then
-							clickBtn(rb)
-							task.wait(0.25)
-							if conf and conf:IsA("GuiObject") and conf.Visible then
-								clickBtn(conf)
-							end
-							break
-						end
-					end
-				end
-			end
-
-			if not state.busy then
-				setStatus((state.autoSell or state.autoUpgrade or state.autoRebirth) and "Active" or "Idle")
-			end
-		end)
-		task.wait(0.25)
-	end
-end)
+		if cost and cost >
