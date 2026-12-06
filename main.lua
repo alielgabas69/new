@@ -305,4 +305,365 @@ local function getMatchingSellCFrame(originPos)
 
 	for _, idx in ipairs(SELL_INDICES) do
 		local entry = children[idx]
-		if entry
+		if entry then
+			local shopBase = entry:FindFirstChild("ShopBase", true) or entry:FindFirstChild("SellHut", true)
+			if shopBase then
+				table.insert(candidates, shopBase)
+			elseif entry:IsA("BasePart") or entry:IsA("Model") then
+				table.insert(candidates, entry)
+			end
+		end
+	end
+
+	local sellHut = workspace:FindFirstChild("SellHut", true)
+	if sellHut then
+		table.insert(candidates, sellHut)
+	end
+
+	return getNearestCandidate(candidates, originPos)
+end
+
+local function getMatchingUpgradeCFrame(originPos)
+	local children = workspace:GetChildren()
+	local candidates = {}
+
+	for _, idx in ipairs(UPGRADE_INDICES) do
+		local entry = children[idx]
+		if entry then
+			local hut = entry:FindFirstChild("UpgradeHut", true)
+			if hut then
+				table.insert(candidates, hut)
+			elseif entry:IsA("BasePart") or entry:IsA("Model") then
+				table.insert(candidates, entry)
+			end
+		end
+	end
+
+	local hut = workspace:FindFirstChild("UpgradeHut", true)
+	if hut then
+		table.insert(candidates, hut)
+	end
+
+	return getNearestCandidate(candidates, originPos)
+end
+
+local function safeTeleport(cf)
+	local root, humanoid = getCharacterParts()
+	if not root or not cf then
+		return
+	end
+
+	if humanoid then
+		humanoid.Sit = false
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+
+	root.Anchored = true
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = cf + Vector3.new(0, 1.5, 0)
+
+	task.wait(0.12)
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Anchored = false
+end
+
+local function isBackpackFull()
+	local gui = playerGui:FindFirstChild("Gui")
+	local popups = gui and gui:FindFirstChild("Popups")
+	local fullPopup = popups and popups:FindFirstChild("BackpackFull")
+	return fullPopup and fullPopup:IsA("GuiObject") and fullPopup.Visible or false
+end
+
+local function fireGuiControl(guiObj)
+	if not guiObj then
+		return false
+	end
+	if guiObj:IsA("GuiButton") then
+		for _, conn in ipairs(getconnections and getconnections(guiObj.MouseButton1Click) or {}) do
+			pcall(function()
+				conn:Fire()
+			end)
+		end
+		for _, conn in ipairs(getconnections and getconnections(guiObj.Activated) or {}) do
+			pcall(function()
+				conn:Fire()
+			end)
+		end
+		return true
+	end
+	return false
+end
+
+local function parseNumber(text)
+	if type(text) ~= "string" then
+		return nil
+	end
+	local cleaned = string.gsub(text, "[^%d%.]", "")
+	return tonumber(cleaned)
+end
+
+local function extractCoinsFromGui(rootGui)
+	local buttons = rootGui and rootGui:FindFirstChild("Buttons")
+	local coinsObj = buttons and buttons:FindFirstChild("Coins")
+	if not coinsObj then
+		return nil
+	end
+	if coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton") then
+		return parseNumber(coinsObj.Text)
+	end
+	for _, desc in ipairs(coinsObj:GetDescendants()) do
+		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local n = parseNumber(desc.Text)
+			if n then
+				return n
+			end
+		end
+	end
+	return nil
+end
+
+local function getPlayerCoins()
+	local fromPg = extractCoinsFromGui(playerGui:FindFirstChild("Gui"))
+	if fromPg then
+		return fromPg
+	end
+
+	local fromSg = extractCoinsFromGui(StarterGui:FindFirstChild("Gui"))
+	if fromSg then
+		return fromSg
+	end
+
+	local ls = player:FindFirstChild("leaderstats")
+	if ls then
+		for _, statName in ipairs({ "Coins", "Coin", "Money", "Cash" }) do
+			local v = ls:FindFirstChild(statName)
+			if v and v:IsA("ValueBase") and tonumber(v.Value) then
+				return tonumber(v.Value)
+			end
+		end
+	end
+
+	return nil
+end
+
+local function getItemPrice(item)
+	if not item then
+		return nil
+	end
+	for _, attrName in ipairs({ "Price", "Cost", "Coins", "Amount" }) do
+		local attr = item:GetAttribute(attrName)
+		if tonumber(attr) then
+			return tonumber(attr)
+		end
+	end
+	for _, desc in ipairs(item:GetDescendants()) do
+		if desc:IsA("NumberValue") or desc:IsA("IntValue") then
+			local n = string.lower(desc.Name)
+			if string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount") then
+				return tonumber(desc.Value)
+			end
+		elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local n = string.lower(desc.Name)
+			if string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount") then
+				local val = parseNumber(desc.Text)
+				if val then
+					return val
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function hasAffordableItemInFolder(folderName, coins)
+	if not coins then
+		return false
+	end
+	local folder = ReplicatedStorage:FindFirstChild(folderName)
+	if not folder then
+		return false
+	end
+	for _, item in ipairs(folder:GetChildren()) do
+		local price = getItemPrice(item)
+		if price and price > 0 and coins >= price then
+			return true
+		end
+	end
+	return false
+end
+
+local function getUpgradeCost(buyBtn)
+	if not buyBtn then
+		return nil
+	end
+	local amountObj = buyBtn:FindFirstChild("Amount", true)
+	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
+		local n = parseNumber(amountObj.Text)
+		if n then
+			return n
+		end
+	end
+	local coinsObj = buyBtn:FindFirstChild("Coins", true)
+	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
+		return parseNumber(coinsObj.Text)
+	end
+	return nil
+end
+
+local function hasAffordableUpgrade()
+	local coins = getPlayerCoins()
+	if not coins then
+		return false
+	end
+
+	if hasAffordableItemInFolder("Backpacks", coins) or hasAffordableItemInFolder("Shovels", coins) then
+		return true
+	end
+
+	local gui = playerGui:FindFirstChild("Gui")
+	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
+	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+	local cost = getUpgradeCost(buyBtn)
+	return (cost and coins >= cost) or false
+end
+
+local function tryUpgradeCategory(categoryName)
+	local gui = playerGui:FindFirstChild("Gui")
+	if not gui then
+		return false
+	end
+
+	local catFolder = gui:FindFirstChild("SelectUpgradeCategory")
+	local catBtn = catFolder and catFolder:FindFirstChild(categoryName)
+	local upgradeShop = gui:FindFirstChild("UpgradeShop")
+	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+
+	if not buyBtn then
+		return false
+	end
+
+	if catBtn then
+		fireGuiControl(catBtn)
+		task.wait(0.2)
+	end
+
+	local coins = getPlayerCoins()
+	local cost = getUpgradeCost(buyBtn)
+
+	if coins and cost and coins >= cost and buyBtn.Visible then
+		fireGuiControl(buyBtn)
+		return true
+	end
+
+	return false
+end
+
+local function tryAutoRebirth()
+	local pgGui = playerGui:FindFirstChild("Gui")
+	local sgGui = StarterGui:FindFirstChild("Gui")
+
+	local btn = (pgGui and pgGui:FindFirstChild("Buttons") and pgGui.Buttons:FindFirstChild("Rebirth"))
+		or (sgGui and sgGui:FindFirstChild("Buttons") and sgGui.Buttons:FindFirstChild("Rebirth"))
+
+	local confirmBtn = (pgGui and pgGui:FindFirstChild("Rebirth") and pgGui.Rebirth:FindFirstChild("Rebirth"))
+		or (sgGui and sgGui:FindFirstChild("Rebirth") and sgGui.Rebirth:FindFirstChild("Rebirth"))
+
+	if btn and btn:IsA("GuiObject") and btn.Visible then
+		fireGuiControl(btn)
+		task.wait(0.2)
+		if confirmBtn and confirmBtn:IsA("GuiObject") and confirmBtn.Visible then
+			fireGuiControl(confirmBtn)
+		end
+		setStatus("Triggered Rebirth", Color3.fromRGB(165, 195, 255))
+	end
+end
+
+closeBtn.MouseButton1Click:Connect(function()
+	state.autoSell = false
+	state.autoUpgrade = false
+	state.autoRebirth = false
+	state.wasFull = false
+	state.returnCFrame = nil
+	unanchorCharacter()
+	screenGui:Destroy()
+end)
+
+task.spawn(function()
+	while screenGui.Parent do
+		pcall(function()
+			local root = getCharacterParts()
+			local areaName = getCurrentAreaName()
+
+			if state.autoSell and root then
+				local fullNow = isBackpackFull()
+
+				if fullNow and not state.wasFull and not state.busy then
+					state.busy = true
+					state.wasFull = true
+					state.returnCFrame = root.CFrame + Vector3.new(0, 2, 0)
+
+					local sellCF = getMatchingSellCFrame(root.Position)
+					if sellCF then
+						setStatus("Selling (" .. (areaName or "Area") .. ")", Color3.fromRGB(245, 195, 95))
+						safeTeleport(sellCF)
+					else
+						setStatus("Sell spot not found", Color3.fromRGB(235, 110, 110))
+						state.busy = false
+					end
+
+				elseif fullNow and state.wasFull then
+					setStatus("Selling in progress...", Color3.fromRGB(245, 195, 95))
+
+				elseif not fullNow and state.wasFull then
+					state.wasFull = false
+					if state.returnCFrame then
+						setStatus("Returning to sand spot", Color3.fromRGB(130, 225, 170))
+						safeTeleport(state.returnCFrame)
+						state.returnCFrame = nil
+					end
+					task.wait(0.35)
+					state.busy = false
+				end
+			end
+
+			if state.autoUpgrade and root and not state.busy and not state.wasFull then
+				if hasAffordableUpgrade() then
+					state.busy = true
+					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
+					local hutCF = getMatchingUpgradeCFrame(root.Position)
+
+					if hutCF then
+						setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
+						safeTeleport(hutCF)
+						task.wait(0.35)
+						tryUpgradeCategory("Backpack")
+						task.wait(0.25)
+						tryUpgradeCategory("Shovel")
+						task.wait(0.35)
+						setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
+						safeTeleport(prevCF)
+						task.wait(0.35)
+					end
+
+					state.busy = false
+				end
+			end
+
+			if state.autoRebirth and not state.busy then
+				tryAutoRebirth()
+			end
+
+			if not state.busy then
+				if state.autoSell or state.autoUpgrade or state.autoRebirth then
+					setStatus("Active" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(130, 225, 170))
+				else
+					setStatus("Idle" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(190, 200, 216))
+				end
+			end
+		end)
+		task.wait(0.25)
+	end
+end)
