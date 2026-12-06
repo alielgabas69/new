@@ -729,6 +729,7 @@ local function closeShopOnce()
 					end
 				end
 			end
+
 			if closeButton then
 				triggerGuiButton(closeButton)
 				task.wait(0.30)
@@ -875,16 +876,9 @@ task.spawn(function()
 
 							local bought = false
 							if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
+								-- Scan only the category selected for this visit.
+								-- Do not bounce between Backpack and Shovel menus.
 								bought = openAndScanCategory(cat, coins)
-								if not bought and cat == "Shovel" and runtime.minBpCost and coins >= runtime.minBpCost then
-									closeShopOnce()
-									task.wait(0.25)
-									bought = openAndScanCategory("Backpack", coins)
-								elseif not bought and cat == "Backpack" and runtime.minShCost and coins >= runtime.minShCost then
-									closeShopOnce()
-									task.wait(0.25)
-									bought = openAndScanCategory("Shovel", coins)
-								end
 							end
 
 							-- Close the category and shop overlays before returning.
@@ -892,9 +886,9 @@ task.spawn(function()
 							task.wait(0.20)
 							closeShopOnce()
 							task.wait(0.15)
-							setStatus("Returning")
+							setStatus(bought and "Upgrade Purchased" or "No Affordable Upgrade - Waiting")
 							moveToCFrame(prevCF, nil, false)
-							runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 3.5)
+							runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 5)
 						else
 							setStatus("UpgradeHut Not Found")
 							runtime.upgradeCooldownUntil = os.clock() + 2
