@@ -728,7 +728,7 @@ local function closeShopOnce()
 						break
 					end
 				end
-
+			end
 			if closeButton then
 				triggerGuiButton(closeButton)
 				task.wait(0.30)
