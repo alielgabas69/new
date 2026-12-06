@@ -4,6 +4,11 @@ local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 
+local VirtualInputManager = nil
+pcall(function()
+	VirtualInputManager = game:GetService("VirtualInputManager")
+end)
+
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local playerGui = player:WaitForChild("PlayerGui")
 
@@ -125,7 +130,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -20, 0, 20)
 statusLbl.Position = UDim2.fromOffset(10, 4)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: Ready"
+statusLbl.Text = "Status: v2 Ready"
 statusLbl.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 12
@@ -263,33 +268,54 @@ local function getNeededRebirth()
 	return nil
 end
 
-local function clickBtn(obj)
+local function tapGuiObject(obj)
 	if not obj then
 		return false
 	end
-	local b = obj:IsA("GuiButton") and obj or obj:FindFirstChildWhichIsA("GuiButton", true)
-	if not b then
-		return false
+	local target = obj:IsA("GuiButton") and obj or obj:FindFirstChildWhichIsA("GuiButton", true) or obj
+
+	if target:IsA("GuiButton") then
+		pcall(function()
+			target:Activate()
+		end)
+		if typeof(firesignal) == "function" then
+			for _, sigName in ipairs({ "TouchTap", "MouseButton1Down", "MouseButton1Click", "Activated", "MouseButton1Up" }) do
+				pcall(function()
+					firesignal(target[sigName])
+				end)
+			end
+		end
+		if typeof(getconnections) == "function" then
+			for _, sigName in ipairs({ "TouchTap", "MouseButton1Down", "MouseButton1Click", "Activated", "MouseButton1Up" }) do
+				pcall(function()
+					for _, conn in ipairs(getconnections(target[sigName])) do
+						conn:Fire()
+					end
+				end)
+			end
+		end
 	end
-	pcall(function()
-		b:Activate()
-	end)
-	if typeof(firesignal) == "function" then
-		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Up", "MouseButton1Click", "Activated" }) do
+
+	-- Physical screen tap at the center of the button for LDPlayer / Android
+	if target:IsA("GuiObject") and VirtualInputManager then
+		local pos = target.AbsolutePosition
+		local size = target.AbsoluteSize
+		if size.X > 0 and size.Y > 0 then
+			local cx = pos.X + (size.X * 0.5)
+			local cy = pos.Y + (size.Y * 0.5)
 			pcall(function()
-				firesignal(b[sigName])
+				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+				task.wait(0.05)
+				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+			end)
+			pcall(function()
+				VirtualInputManager:SendTouchEvent(1, 0, cx, cy)
+				task.wait(0.05)
+				VirtualInputManager:SendTouchEvent(1, 2, cx, cy)
 			end)
 		end
 	end
-	if typeof(getconnections) == "function" then
-		for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Up", "MouseButton1Click", "Activated" }) do
-			pcall(function()
-				for _, conn in ipairs(getconnections(b[sigName])) do
-					conn:Fire()
-				end
-			end)
-		end
-	end
+
 	return true
 end
 
@@ -298,30 +324,7 @@ local function getRoot()
 	return ch and ch:FindFirstChild("HumanoidRootPart")
 end
 
-local function touchPartsAround(targetInst)
-	local r = getRoot()
-	if not r or not targetInst or typeof(firetouchinterest) ~= "function" then
-		return
-	end
-	local parts = {}
-	if targetInst:IsA("BasePart") then
-		table.insert(parts, targetInst)
-	end
-	for _, d in ipairs(targetInst:GetDescendants()) do
-		if d:IsA("BasePart") then
-			table.insert(parts, d)
-		end
-	end
-	for _, p in ipairs(parts) do
-		pcall(function()
-			firetouchinterest(r, p, 0)
-			task.wait(0.05)
-			firetouchinterest(r, p, 1)
-		end)
-	end
-end
-
-local function tp(cf, targetInst)
+local function tp(cf)
 	local r = getRoot()
 	if not r or not cf then
 		return
@@ -333,12 +336,9 @@ local function tp(cf, targetInst)
 	r.AssemblyLinearVelocity = Vector3.zero
 	r.AssemblyAngularVelocity = Vector3.zero
 	r.CFrame = cf + Vector3.new(0, 1.5, 0)
-	task.wait(0.1)
-	if targetInst then
-		touchPartsAround(targetInst)
-	end
+	task.wait(0.15)
 	if hum then
-		hum:MoveTo(r.Position + Vector3.new(0.5, 0, 0))
+		hum:MoveTo(r.Position + Vector3.new(0.4, 0, 0))
 	end
 end
 
@@ -356,8 +356,8 @@ local function getCF(inst, y)
 	return nil
 end
 
-local function nearestTarget(list, pos)
-	local bestCF, bestInst, dist = nil, nil, math.huge
+local function nearestCF(list, pos)
+	local bestCF, dist = nil, math.huge
 	for _, o in ipairs(list) do
 		local cf = getCF(o, 2.5)
 		if cf then
@@ -365,14 +365,13 @@ local function nearestTarget(list, pos)
 			if d < dist then
 				dist = d
 				bestCF = cf
-				bestInst = o
 			end
 		end
 	end
-	return bestCF, bestInst
+	return bestCF
 end
 
-local function getSellTarget(pos)
+local function getSellCF(pos)
 	local ch = workspace:GetChildren()
 	local list = {}
 	for _, i in ipairs(SELL_INDICES) do
@@ -390,10 +389,10 @@ local function getSellTarget(pos)
 	if h then
 		table.insert(list, h)
 	end
-	return nearestTarget(list, pos)
+	return nearestCF(list, pos)
 end
 
-local function getUpgradeTarget(pos)
+local function getUpgradeCF(pos)
 	local ch = workspace:GetChildren()
 	local list = {}
 	for _, i in ipairs(UPGRADE_INDICES) do
@@ -411,7 +410,7 @@ local function getUpgradeTarget(pos)
 	if h then
 		table.insert(list, h)
 	end
-	return nearestTarget(list, pos)
+	return nearestCF(list, pos)
 end
 
 local function isFull()
@@ -419,10 +418,20 @@ local function isFull()
 	return p and p:IsA("GuiObject") and p.Visible or false
 end
 
-local function getCatBtn(name)
+local function getCategoryButton(catType)
 	local g = playerGui:FindFirstChild("Gui")
 	local catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
-	return catFrame and catFrame:FindFirstChild(name)
+	if not catFrame then
+		return nil
+	end
+	local names = (catType == "Shovel") and { "Shovel", "Tools", "Shovels", "Tool" } or { "Backpack", "Backpacks" }
+	for _, n in ipairs(names) do
+		local found = catFrame:FindFirstChild(n, true)
+		if found then
+			return found
+		end
+	end
+	return nil
 end
 
 local function getBuyCost(buyBtn)
@@ -482,4 +491,12 @@ local function scanAndBuy(shop, buyBtn, dirBtn)
 	local function check()
 		local coins = getCoins()
 		local cost = getBuyCost(buyBtn)
-		if cost and cost >
+		if cost and cost > 0 then
+			if not low or cost < low then
+				low = cost
+			end
+			if coins and coins >= cost and buyBtn.Visible then
+				setStatus("Buying (" .. tostring(cost) .. ")")
+				task.wait(0.3)
+				tapGuiObject(buyBtn)
+				task
