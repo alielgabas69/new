@@ -419,7 +419,6 @@ local function findClickableTarget(guiObj)
 	return guiObj
 end
 
--- Fires TouchTap + MouseButton1Click + Activated + SendTouchEvent (for LDPlayer/Android) + SendMouseButtonEvent
 local function realClick(guiObj)
 	local target = findClickableTarget(guiObj)
 	if not target then
@@ -455,14 +454,12 @@ local function realClick(guiObj)
 			local clickX = pos.X + (size.X * 0.5)
 			local clickY = pos.Y + (size.Y * 0.5)
 
-			-- Touch tap simulation (critical for LDPlayer / mobile Roblox client)
 			pcall(function()
 				VirtualInputManager:SendTouchEvent(1, 0, clickX, clickY)
 				task.wait(0.05)
 				VirtualInputManager:SendTouchEvent(1, 2, clickX, clickY)
 			end)
 
-			-- Mouse click fallback
 			pcall(function()
 				VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, true, game, 1)
 				task.wait(0.05)
@@ -524,6 +521,61 @@ local function getPlayerCoins()
 	end
 
 	return nil
+end
+
+local function getItemPrice(item)
+	if not item then
+		return nil
+	end
+	for _, attrName in ipairs({ "Price", "Cost", "Coins", "Amount" }) do
+		local attr = item:GetAttribute(attrName)
+		if tonumber(attr) and tonumber(attr) > 0 then
+			return tonumber(attr)
+		end
+	end
+	for _, desc in ipairs(item:GetDescendants()) do
+		if desc:IsA("NumberValue") or desc:IsA("IntValue") then
+			local n = string.lower(desc.Name)
+			if (string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount")) and tonumber(desc.Value) and tonumber(desc.Value) > 0 then
+				return tonumber(desc.Value)
+			end
+		elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+			local n = string.lower(desc.Name)
+			if string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount") then
+				local val = parseNumber(desc.Text)
+				if val and val > 0 then
+					return val
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Checks ReplicatedStorage folder first so we only open/teleport when coins cover an item in that folder
+local function canAffordFolderItem(folderName, coins)
+	if not coins or coins <= 0 then
+		return false
+	end
+	local folder = ReplicatedStorage:FindFirstChild(folderName)
+	if not folder then
+		-- If folder isn't present in ReplicatedStorage, do not assume affordable
+		return false
+	end
+
+	local foundAnyPrice = false
+	for _, item in ipairs(folder:GetChildren()) do
+		local price = getItemPrice(item)
+		if price and price > 0 then
+			foundAnyPrice = true
+			if coins >= price then
+				return true
+			end
+		end
+	end
+
+	-- If items have no price values exposed in ReplicatedStorage, return false rather than guessing
+	return not foundAnyPrice and false or false
 end
 
 local function isBuyButtonEquipped(buyBtn)
@@ -678,11 +730,6 @@ local function openExactCategoryAndBuy(categoryName)
 		return false
 	end
 
-	local coins = getPlayerCoins()
-	if not coins or coins <= 0 then
-		return false
-	end
-
 	setStatus("Opening " .. categoryName, Color3.fromRGB(145, 195, 255))
 	local prevSnap = getShopSnapshot(upgradeShop, buyBtn)
 	if catBtn then
@@ -770,28 +817,47 @@ task.spawn(function()
 			if state.autoUpgrade and root and not state.busy and not state.wasFull then
 				local now = os.clock()
 				if (now - state.lastUpgradeCheck) >= 15 then
-					state.lastUpgradeCheck = now
-					state.busy = true
-					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
-					local hutCF = getMatchingUpgradeCFrame(root.Position)
+					local coins = getPlayerCoins()
+					local wantBackpack = canAffordFolderItem("Backpacks", coins)
+					local wantShovel = canAffordFolderItem("Shovels", coins)
 
-					if hutCF then
-						setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
-						safeTeleport(hutCF)
-						task.wait(0.45)
-						local boughtBp = openExactCategoryAndBuy("Backpack")
-						task.wait(0.35)
-						local boughtSh = openExactCategoryAndBuy("Shovel")
-						task.wait(0.35)
-						setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
-						safeTeleport(prevCF)
-						task.wait(0.35)
-						if boughtBp or boughtSh then
-							state.lastUpgradeCheck = 0
+					-- Only teleport to UpgradeHut if coins cover an item in Backpacks or Shovels
+					if wantBackpack or wantShovel then
+						state.lastUpgradeCheck = now
+						state.busy = true
+						local prevCF = root.CFrame + Vector3.new(0, 2, 0)
+						local hutCF = getMatchingUpgradeCFrame(root.Position)
+
+						if hutCF then
+							setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
+							safeTeleport(hutCF)
+							task.wait(0.45)
+
+							local boughtAny = false
+							if wantBackpack and canAffordFolderItem("Backpacks", getPlayerCoins()) then
+								if openExactCategoryAndBuy("Backpack") then
+									boughtAny = true
+								end
+								task.wait(0.35)
+							end
+
+							if wantShovel and canAffordFolderItem("Shovels", getPlayerCoins()) then
+								if openExactCategoryAndBuy("Shovel") then
+									boughtAny = true
+								end
+								task.wait(0.35)
+							end
+
+							setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
+							safeTeleport(prevCF)
+							task.wait(0.35)
+							if boughtAny then
+								state.lastUpgradeCheck = 0
+							end
 						end
-					end
 
-					state.busy = false
+						state.busy = false
+					end
 				end
 			end
 
