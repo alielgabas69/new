@@ -473,24 +473,6 @@ local function getPlayerCoins()
 	return nil
 end
 
-local function getUpgradeCost(buyBtn)
-	if not buyBtn then
-		return nil
-	end
-	local amountObj = buyBtn:FindFirstChild("Amount", true)
-	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
-		local n = parseNumber(amountObj.Text)
-		if n then
-			return n
-		end
-	end
-	local coinsObj = buyBtn:FindFirstChild("Coins", true)
-	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
-		return parseNumber(coinsObj.Text)
-	end
-	return nil
-end
-
 local function getItemPrice(item)
 	if not item then
 		return nil
@@ -520,21 +502,81 @@ local function getItemPrice(item)
 	return nil
 end
 
-local function hasAffordableItemInFolder(folderName, coins)
+local function getBestAffordableItem(folderName, coins)
 	if not coins then
-		return false
+		return nil, nil
 	end
 	local folder = ReplicatedStorage:FindFirstChild(folderName)
 	if not folder then
-		return false
+		return nil, nil
 	end
-	for _, item in ipairs(folder:GetChildren()) do
+
+	local children = folder:GetChildren()
+	local bestPrice = 0
+	local bestIndex = nil
+
+	for i, item in ipairs(children) do
 		local price = getItemPrice(item)
-		if price and price > 0 and coins >= price then
-			return true
+		if price and price > 0 and coins >= price and price >= bestPrice then
+			bestPrice = price
+			bestIndex = i
 		end
 	end
-	return false
+
+	return bestIndex, #children
+end
+
+local function getUpgradeCost(buyBtn)
+	if not buyBtn then
+		return nil
+	end
+	local amountObj = buyBtn:FindFirstChild("Amount", true)
+	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
+		local n = parseNumber(amountObj.Text)
+		if n then
+			return n
+		end
+	end
+	local coinsObj = buyBtn:FindFirstChild("Coins", true)
+	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
+		return parseNumber(coinsObj.Text)
+	end
+	return nil
+end
+
+local function getDisplayedItemName(upgradeShop)
+	if not upgradeShop then
+		return nil
+	end
+	for _, desc in ipairs(upgradeShop:GetDescendants()) do
+		if desc ~= upgradeShop:FindFirstChild("Buy") and (desc:IsA("TextLabel") or desc:IsA("TextButton")) then
+			local nameLower = string.lower(desc.Name)
+			if string.find(nameLower, "name") or string.find(nameLower, "title") or string.find(nameLower, "item") then
+				local txt = string.gsub(desc.Text, "^%s*(.-)%s*$", "%1")
+				if txt ~= "" then
+					return txt
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function waitForShopRender(upgradeShop, prevCost, prevTitle, timeout)
+	timeout = timeout or 0.45
+	local elapsed = 0
+	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+	while elapsed < timeout do
+		task.wait(0.05)
+		elapsed += 0.05
+		local curCost = getUpgradeCost(buyBtn)
+		local curTitle = getDisplayedItemName(upgradeShop)
+		if (curCost and curCost ~= prevCost) or (curTitle and curTitle ~= prevTitle) then
+			break
+		end
+	end
+	-- Short settle pause so shop model/UI finishes rendering
+	task.wait(0.18)
 end
 
 local function hasAffordableUpgrade()
@@ -543,7 +585,13 @@ local function hasAffordableUpgrade()
 		return false
 	end
 
-	if hasAffordableItemInFolder("Backpacks", coins) or hasAffordableItemInFolder("Shovels", coins) then
+	local bpIdx = getBestAffordableItem("Backpacks", coins)
+	if bpIdx then
+		return true
+	end
+
+	local shIdx = getBestAffordableItem("Shovels", coins)
+	if shIdx then
 		return true
 	end
 
@@ -554,7 +602,7 @@ local function hasAffordableUpgrade()
 	return (cost and coins >= cost) or false
 end
 
-local function browseAndBuyCategory(categoryName)
+local function openExactCategoryAndBuy(categoryName, folderName)
 	local gui = playerGui:FindFirstChild("Gui")
 	if not gui then
 		return false
@@ -571,47 +619,61 @@ local function browseAndBuyCategory(categoryName)
 		return false
 	end
 
-	if catBtn then
-		fireGuiControl(catBtn)
-		task.wait(0.2)
-	end
-
 	local coins = getPlayerCoins()
 	if not coins then
 		return false
 	end
 
-	-- Check current item first, then step Right and Left to find an affordable item
-	local cost = getUpgradeCost(buyBtn)
-	if cost and coins >= cost and buyBtn.Visible then
-		fireGuiControl(buyBtn)
-		return true
+	local targetIdx, totalCount = getBestAffordableItem(folderName, coins)
+	if not targetIdx then
+		return false
 	end
 
-	if rightBtn then
-		for _ = 1, 15 do
+	-- Open category and wait for initial render
+	local prevCost = getUpgradeCost(buyBtn)
+	local prevTitle = getDisplayedItemName(upgradeShop)
+	if catBtn then
+		fireGuiControl(catBtn)
+		waitForShopRender(upgradeShop, prevCost, prevTitle, 0.5)
+	end
+
+	-- Jump toward target slot using Right/Left and wait for render on each step
+	local steps = math.clamp(targetIdx - 1, 0, math.max(0, (totalCount or 12) - 1))
+	if steps > 0 and rightBtn then
+		for _ = 1, steps do
+			prevCost = getUpgradeCost(buyBtn)
+			prevTitle = getDisplayedItemName(upgradeShop)
 			fireGuiControl(rightBtn)
-			task.wait(0.12)
+			waitForShopRender(upgradeShop, prevCost, prevTitle, 0.35)
+		end
+	end
+
+	-- If current cost is still higher than coins, step Left to find affordable item
+	coins = getPlayerCoins() or coins
+	local cost = getUpgradeCost(buyBtn)
+	if cost and coins < cost and leftBtn then
+		for _ = 1, 15 do
+			prevCost = getUpgradeCost(buyBtn)
+			prevTitle = getDisplayedItemName(upgradeShop)
+			fireGuiControl(leftBtn)
+			waitForShopRender(upgradeShop, prevCost, prevTitle, 0.35)
 			coins = getPlayerCoins() or coins
 			cost = getUpgradeCost(buyBtn)
-			if cost and coins >= cost and buyBtn.Visible then
-				fireGuiControl(buyBtn)
-				return true
+			if cost and coins >= cost then
+				break
 			end
 		end
 	end
 
-	if leftBtn then
-		for _ = 1, 15 do
-			fireGuiControl(leftBtn)
-			task.wait(0.12)
-			coins = getPlayerCoins() or coins
-			cost = getUpgradeCost(buyBtn)
-			if cost and coins >= cost and buyBtn.Visible then
-				fireGuiControl(buyBtn)
-				return true
-			end
-		end
+	-- Final render settle before buying
+	task.wait(0.2)
+	coins = getPlayerCoins() or coins
+	cost = getUpgradeCost(buyBtn)
+	if cost and coins >= cost and buyBtn.Visible then
+		setStatus("Buying " .. categoryName, Color3.fromRGB(130, 225, 170))
+		fireGuiControl(buyBtn)
+		task.wait(0.25)
+		return true
 	end
 
 	return false
@@ -675,51 +737,3 @@ task.spawn(function()
 
 				elseif not fullNow and state.wasFull then
 					state.wasFull = false
-					if state.returnCFrame then
-						setStatus("Returning to sand spot", Color3.fromRGB(130, 225, 170))
-						safeTeleport(state.returnCFrame)
-						state.returnCFrame = nil
-					end
-					task.wait(0.35)
-					state.busy = false
-				end
-			end
-
-			if state.autoUpgrade and root and not state.busy and not state.wasFull then
-				if hasAffordableUpgrade() then
-					state.busy = true
-					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
-					local hutCF = getMatchingUpgradeCFrame(root.Position)
-
-					if hutCF then
-						setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
-						safeTeleport(hutCF)
-						task.wait(0.35)
-						browseAndBuyCategory("Backpack")
-						task.wait(0.25)
-						browseAndBuyCategory("Shovel")
-						task.wait(0.35)
-						setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
-						safeTeleport(prevCF)
-						task.wait(0.35)
-					end
-
-					state.busy = false
-				end
-			end
-
-			if state.autoRebirth and not state.busy then
-				tryAutoRebirth()
-			end
-
-			if not state.busy then
-				if state.autoSell or state.autoUpgrade or state.autoRebirth then
-					setStatus("Active" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(130, 225, 170))
-				else
-					setStatus("Idle" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(190, 200, 216))
-				end
-			end
-		end)
-		task.wait(0.25)
-	end
-end)
