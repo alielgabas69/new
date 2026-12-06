@@ -76,6 +76,7 @@ frame.Size = UDim2.fromOffset(245, 205)
 frame.Position = UDim2.fromOffset(110, 80)
 frame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 frame.BorderSizePixel = 0
+frame.Active = true
 frame.Parent = sg
 Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
 
@@ -122,7 +123,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -20, 0, 20)
 statusLbl.Position = UDim2.fromOffset(10, 4)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: v7 Ready"
+statusLbl.Text = "Status: v9 Ready"
 statusLbl.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 12
@@ -144,10 +145,19 @@ local function makeToggle(label, y, flag)
 	btn.TextColor3 = Color3.new(1, 1, 1)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 13
+	btn.AutoButtonColor = true
+	btn.Active = true
 	btn.Parent = body
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
+	local lastToggle = 0
 	local function toggleState()
+		local now = os.clock()
+		if now - lastToggle < 0.2 then
+			return
+		end
+		lastToggle = now
+
 		hub[flag] = not hub[flag]
 		if flag == "autoSell" and not hub.autoSell then
 			hub.wasFull = false
@@ -162,7 +172,11 @@ local function makeToggle(label, y, flag)
 	end
 
 	btn.MouseButton1Click:Connect(toggleState)
-	btn.Activated:Connect(toggleState)
+	btn.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			toggleState()
+		end
+	end)
 end
 
 makeToggle("Auto Sell", 28, "autoSell")
@@ -625,37 +639,3 @@ task.spawn(function()
 								hub.minShCost = bought and nil or lowest
 							end
 						end
-						closeOpenShops()
-						task.wait(0.35)
-						setStatus("Returning")
-						teleportTo(prevCF, nil)
-						task.wait(0.4)
-					else
-						setStatus("No UpgradeHut")
-					end
-					hub.busy = false
-				elseif not hub.busy then
-					setStatus("Waiting Coins")
-				end
-			end
-
-			if hub.autoRebirth and not hub.busy then
-				local g = getGameGui()
-				if g then
-					for _, desc in ipairs(g:GetDescendants()) do
-						if desc:IsA("GuiButton") and desc.Visible and desc.Name:lower():find("rebirth") then
-							pressButton(desc)
-							task.wait(0.25)
-							break
-						end
-					end
-				end
-			end
-
-			if not hub.busy and not hub.autoSell and not hub.autoUpgrade and not hub.autoRebirth then
-				setStatus("Idle")
-			end
-		end)
-		task.wait(0.25)
-	end
-end)
