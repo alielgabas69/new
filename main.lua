@@ -3,9 +3,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 
-local player = Players.LocalPlayer
+local VirtualInputManager = nil
+pcall(function()
+	VirtualInputManager = game:GetService("VirtualInputManager")
+end)
+
+local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local playerGui = player:WaitForChild("PlayerGui")
 
 local function getUiParent()
@@ -26,14 +30,16 @@ end
 
 local uiParent = getUiParent()
 
--- Stop any previous running instance cleanly before creating a new UI
+-- Stop any previous running instance cleanly
 if _G.SandHubState then
-	_G.SandHubState.autoSell = false
-	_G.SandHubState.autoUpgrade = false
-	_G.SandHubState.autoRebirth = false
-	_G.SandHubState.wasFull = false
-	_G.SandHubState.returnCFrame = nil
-	_G.SandHubState.closed = true
+	pcall(function()
+		_G.SandHubState.closed = true
+		_G.SandHubState.autoSell = false
+		_G.SandHubState.autoUpgrade = false
+		_G.SandHubState.autoRebirth = false
+		_G.SandHubState.wasFull = false
+		_G.SandHubState.returnCFrame = nil
+	end)
 end
 
 for _, parent in ipairs({ uiParent, playerGui, CoreGui }) do
@@ -557,150 +563,4 @@ local function getNeededRebirthCoins()
 			for _, desc in ipairs(coinsObj:GetDescendants()) do
 				if desc:IsA("ValueBase") and tonumber(desc.Value) then
 					return tonumber(desc.Value)
-				elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
-					local n = parseNumber(desc.Text)
-					if n then
-						return n
-					end
-				end
-			end
-		end
-	end
-	return nil
-end
-
-local function getItemPrice(item)
-	if not item then
-		return nil
-	end
-	for _, attrName in ipairs({ "Price", "Cost", "Coins", "Amount" }) do
-		local attr = item:GetAttribute(attrName)
-		if tonumber(attr) and tonumber(attr) > 0 then
-			return tonumber(attr)
-		end
-	end
-	for _, desc in ipairs(item:GetDescendants()) do
-		if desc:IsA("NumberValue") or desc:IsA("IntValue") then
-			local n = string.lower(desc.Name)
-			if (string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount")) and tonumber(desc.Value) and tonumber(desc.Value) > 0 then
-				return tonumber(desc.Value)
-			end
-		elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			local n = string.lower(desc.Name)
-			if string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount") then
-				local val = parseNumber(desc.Text)
-				if val and val > 0 then
-					return val
-				end
-			end
-		end
-	end
-	return nil
-end
-
-local function getLowestUnownedFolderPrice(folderName)
-	local folder = ReplicatedStorage:FindFirstChild(folderName)
-	if not folder then
-		return nil
-	end
-
-	local ownedNames = {}
-	local char = player.Character
-	local bp = player:FindFirstChildOfClass("Backpack")
-	for _, container in ipairs({ char, bp }) do
-		if container then
-			for _, obj in ipairs(container:GetChildren()) do
-				ownedNames[string.lower(obj.Name)] = true
-			end
-		end
-	end
-
-	local lowestUnowned = nil
-	local foundAnyPrice = false
-
-	for _, item in ipairs(folder:GetChildren()) do
-		local price = getItemPrice(item)
-		if price and price > 0 then
-			foundAnyPrice = true
-			if not ownedNames[string.lower(item.Name)] then
-				if not lowestUnowned or price < lowestUnowned then
-					lowestUnowned = price
-				end
-			end
-		end
-	end
-
-	if foundAnyPrice then
-		return lowestUnowned
-	end
-	return nil
-end
-
-local function isBuyButtonEquipped(buyBtn)
-	if not buyBtn then
-		return false
-	end
-	if buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton") then
-		if string.find(string.lower(buyBtn.Text), "equip") then
-			return true
-		end
-	end
-	for _, desc in ipairs(buyBtn:GetDescendants()) do
-		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			if string.find(string.lower(desc.Text), "equip") then
-				return true
-			end
-		end
-	end
-	return false
-end
-
-local function getUpgradeCost(buyBtn)
-	if not buyBtn or isBuyButtonEquipped(buyBtn) then
-		return nil
-	end
-
-	for _, name in ipairs({ "Amount", "Coins", "Price", "Cost" }) do
-		local named = buyBtn:FindFirstChild(name, true)
-		if named and (named:IsA("TextLabel") or named:IsA("TextButton")) then
-			local n = parseNumber(named.Text)
-			if n and n > 0 then
-				return n
-			end
-		end
-	end
-
-	if buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton") then
-		local n = parseNumber(buyBtn.Text)
-		if n and n > 0 then
-			return n
-		end
-	end
-
-	for _, desc in ipairs(buyBtn:GetDescendants()) do
-		if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-			local n = parseNumber(desc.Text)
-			if n and n > 0 then
-				return n
-			end
-		end
-	end
-
-	return nil
-end
-
-local function getShopSnapshot(upgradeShop, buyBtn)
-	local parts = {}
-	if buyBtn then
-		if buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton") then
-			table.insert(parts, tostring(buyBtn.Text))
-		end
-		for _, desc in ipairs(buyBtn:GetDescendants()) do
-			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-				table.insert(parts, tostring(desc.Text))
-			end
-		end
-	end
-	if upgradeShop then
-		for _, desc in ipairs(upgradeShop:GetDescendants()) do
-			if desc:
+				elseif desc:Is
