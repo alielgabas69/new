@@ -351,25 +351,17 @@ local function triggerGuiButton(obj)
 	if not obj then
 		return false
 	end
-	local firedAny = false
 	if obj:IsA("GuiButton") then
-		fireSingleButton(obj)
-		firedAny = true
+		return fireSingleButton(obj)
 	end
+	-- Some game controls are Frames containing one actual button.
+	-- Activate only the first visible button, never every nested button.
 	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("GuiButton") then
-			fireSingleButton(d)
-			firedAny = true
+		if d:IsA("GuiButton") and d.Visible then
+			return fireSingleButton(d)
 		end
 	end
-	if not firedAny then
-		local ancBtn = obj:FindFirstAncestorWhichIsA("GuiButton")
-		if ancBtn then
-			fireSingleButton(ancBtn)
-			firedAny = true
-		end
-	end
-	return firedAny
+	return false
 end
 
 local function getRootPart()
@@ -502,19 +494,40 @@ local function isBackpackFull()
 	return false
 end
 
+local function normalizeUiText(value)
+	return string.lower(tostring(value or ""):gsub("%s+", ""))
+end
+
 local function findCategoryButton(category)
-	local wanted = (category == "Shovel") and { "tools", "shovel", "shovels" } or { "backpacks", "backpack" }
+	local wanted
+	if category == "Shovel" then
+		wanted = { "tools", "tool", "shovel", "shovels" }
+	else
+		wanted = { "backpacks", "backpack" }
+	end
+
 	local roots = { playerGui }
 	local g = getMainGui()
-	if g then table.insert(roots, g) end
+	if g and g ~= playerGui then table.insert(roots, g) end
+
 	for _, root in ipairs(roots) do
 		for _, obj in ipairs(root:GetDescendants()) do
 			if obj:IsA("GuiButton") and obj.Visible then
-				local name = string.lower(obj.Name)
-				local txt = (obj:IsA("TextButton") and string.lower(obj.Text)) or ""
-				for _, needle in ipairs(wanted) do
-					if name == needle or txt == needle then
-						return obj
+				local candidates = { normalizeUiText(obj.Name) }
+				if obj:IsA("TextButton") then
+					table.insert(candidates, normalizeUiText(obj.Text))
+				end
+				for _, child in ipairs(obj:GetDescendants()) do
+					if child:IsA("TextLabel") or child:IsA("TextButton") then
+						table.insert(candidates, normalizeUiText(child.Text))
+					end
+				end
+
+				for _, candidate in ipairs(candidates) do
+					for _, needle in ipairs(wanted) do
+						if candidate == needle or string.find(candidate, needle, 1, true) then
+							return obj
+						end
 					end
 				end
 			end
@@ -730,7 +743,8 @@ local function closeShopOnce()
 				if (title:IsA("TextLabel") or title:IsA("TextButton")) and title.Visible then
 					local t = string.lower((title.Text or ""):gsub("%s+", ""))
 					if t == "backpacks" or t == "backpack" or t == "tools"
-						or t == "pets" or t == "crates" then
+						or t == "pets" or t == "crates"
+						or t == "selectacategory" then
 						local ancestor = title.Parent
 						for _ = 1, 7 do
 							if not ancestor or ancestor == root then break end
@@ -797,32 +811,62 @@ end
 
 local function canAffordAnyKnownUpgrade(coins)
 	if not coins or coins <= 0 then return false end
-	local bp, sh = runtime.minBpCost, runtime.minShCost
-	-- Keep scanning while either category has not been inspected yet.
-	if not bp or not sh then return true end
-	return coins >= bp or coins >= sh
+	-- This configuration only upgrades shovels. If the cheapest known shovel
+	-- is unaffordable, wait for more coins instead of opening Backpacks.
+	return not runtime.minShCost or coins >= runtime.minShCost
 end
 
 local function chooseCategoryToCheck(coins)
-	local sh, bp = runtime.minShCost, runtime.minBpCost
-	-- Shovel is always the first choice. If its known minimum is unaffordable,
-	-- inspect/use the backpack only when it can be afforded or is not yet known.
-	if not sh or coins >= sh then return "Shovel" end
-	if not bp or coins >= bp then return "Backpack" end
+	local sh = runtime.minShCost
+	if not sh or coins >= sh then
+		return "Shovel"
+	end
 	return nil
 end
 
 local function isCategoryPageVisible(category)
-	local wanted = string.lower(category)
-	local g = getMainGui()
+	local aliases
+	if category == "Shovel" then
+		-- The detail page is titled "Tools" in this game.
+		aliases = { "tools", "tool", "shovel", "shovels" }
+	else
+		aliases = { "backpacks", "backpack" }
+	end
+
 	local roots = { playerGui }
+	local g = getMainGui()
 	if g and g ~= playerGui then table.insert(roots, g) end
+
+	-- The category-picker itself contains a TextLabel reading "Select A Category"
+	-- and buttons whose child labels say "Tools"/"Backpacks". Do not mistake
+	-- those button labels for the detail-page heading.
+	local pickerVisible = false
 	for _, root in ipairs(roots) do
 		for _, obj in ipairs(root:GetDescendants()) do
-			if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
-				local t = string.lower((obj.Text or ""):gsub("%s+", ""))
-				if t == wanted then
-					return true
+			if obj:IsA("TextLabel") and obj.Visible
+				and normalizeUiText(obj.Text) == "selectacategory" then
+				pickerVisible = true
+				break
+			end
+		end
+		if pickerVisible then break end
+	end
+	if pickerVisible then
+		return false
+	end
+
+	for _, root in ipairs(roots) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if obj:IsA("TextLabel") and obj.Visible then
+				-- Ignore labels inside buttons: the small quick-category buttons
+				-- remain visible while another page is open.
+				if not obj:FindFirstAncestorWhichIsA("GuiButton") then
+					local t = normalizeUiText(obj.Text)
+					for _, alias in ipairs(aliases) do
+						if t == alias then
+							return true
+						end
+					end
 				end
 			end
 		end
@@ -831,22 +875,45 @@ local function isCategoryPageVisible(category)
 end
 
 local function openAndScanCategory(cat, coins)
-	local catBtn = findCategoryButton(cat)
-	if catBtn then
-		setStatus("Selecting " .. cat)
+	if not isCategoryPageVisible(cat) then
+		local catBtn = findCategoryButton(cat)
+		if not catBtn then
+			setStatus("Could not find " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " button")
+			return false
+		end
+
+		setStatus("Selecting " .. (cat == "Shovel" and "Tools" or "Backpacks"))
 		triggerGuiButton(catBtn)
-		-- Wait for the actual detail-page title to change. If it remains on
-		-- Backpacks while Tools was requested (or vice versa), retry once.
-		for _ = 1, 10 do
-			if not runtime.active or isCategoryPageVisible(cat) then break end
+
+		local opened = false
+		for _ = 1, 20 do
+			if not runtime.active or not runtime.autoUpgrade then break end
+			if isCategoryPageVisible(cat) then
+				opened = true
+				break
+			end
 			task.wait(0.15)
 		end
-		if not isCategoryPageVisible(cat) then
+
+		if not opened then
+			-- One retry only. Never scan the default page if the requested
+			-- category did not open.
 			local retryBtn = findCategoryButton(cat)
 			if retryBtn then
 				triggerGuiButton(retryBtn)
-				task.wait(0.45)
+				for _ = 1, 12 do
+					if isCategoryPageVisible(cat) then
+						opened = true
+						break
+					end
+					task.wait(0.15)
+				end
 			end
+		end
+
+		if not opened then
+			setStatus("Tools page did not open; stopping this visit")
+			return false
 		end
 	end
 
@@ -854,7 +921,7 @@ local function openAndScanCategory(cat, coins)
 	local buyBtn = findBuyButton(shop)
 	local bought, lowRight, lowLeft = false, nil, nil
 	if buyBtn and shop and shop.Visible then
-		setStatus("Scanning " .. cat)
+		setStatus("Scanning " .. (cat == "Shovel" and "Tools" or cat))
 		bought, lowRight = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Right", true), coins)
 		if not bought then
 			bought, lowLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left", true), coins)
@@ -868,6 +935,8 @@ local function openAndScanCategory(cat, coins)
 		elseif cat == "Shovel" then
 			if bought then runtime.minShCost = nil else runtime.minShCost = lowest end
 		end
+	else
+		setStatus("Upgrade item panel not found")
 	end
 	return bought
 end
