@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 if not player then
@@ -14,39 +15,34 @@ end
 local playerGui = player:WaitForChild("PlayerGui")
 
 local function resolveUiParent()
-	local hui = nil
+	local hui
 	pcall(function()
 		if typeof(gethui) == "function" then
-			local g = gethui()
-			if typeof(g) == "Instance" then
-				hui = g
+			local result = gethui()
+			if typeof(result) == "Instance" then
+				hui = result
 			end
 		end
 	end)
+
 	if hui then
 		return hui
 	end
-	local coreOk = false
-	pcall(function()
-		if CoreGui and CoreGui.Name then
-			coreOk = true
-		end
+
+	local ok = pcall(function()
+		return CoreGui.Name
 	end)
-	if coreOk then
-		return CoreGui
-	end
-	return playerGui
+
+	return ok and CoreGui or playerGui
 end
 
 local uiParent = resolveUiParent()
 
 if _G.SandHubRuntime then
-	pcall(function()
-		_G.SandHubRuntime.active = false
-	end)
+	_G.SandHubRuntime.active = false
 end
 
-for _, container in ipairs({ uiParent, playerGui, CoreGui }) do
+for _, container in ipairs({uiParent, playerGui, CoreGui}) do
 	pcall(function()
 		for _, child in ipairs(container:GetChildren()) do
 			if string.find(child.Name, "SandHubUI_", 1, true) then
@@ -57,6 +53,7 @@ for _, container in ipairs({ uiParent, playerGui, CoreGui }) do
 end
 
 local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
+
 local runtime = {
 	active = true,
 	tag = sessionTag,
@@ -69,7 +66,10 @@ local runtime = {
 	minShCost = nil,
 	lastUpgradeCategory = nil,
 }
+
 _G.SandHubRuntime = runtime
+
+-- UI
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI_" .. sessionTag
@@ -108,7 +108,6 @@ minBtn.Text = "-"
 minBtn.TextColor3 = Color3.new(1, 1, 1)
 minBtn.Font = Enum.Font.GothamBold
 minBtn.TextSize = 14
-minBtn.AutoButtonColor = true
 minBtn.Active = true
 minBtn.ZIndex = 6
 minBtn.Parent = mainFrame
@@ -122,7 +121,6 @@ closeBtn.Text = "X"
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.Font = Enum.Font.GothamBold
 closeBtn.TextSize = 12
-closeBtn.AutoButtonColor = true
 closeBtn.Active = true
 closeBtn.ZIndex = 6
 closeBtn.Parent = mainFrame
@@ -139,7 +137,7 @@ local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 20)
 statusLabel.Position = UDim2.fromOffset(10, 4)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: v19 Ready"
+statusLabel.Text = "Status: Ready"
 statusLabel.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLabel.Font = Enum.Font.GothamMedium
 statusLabel.TextSize = 12
@@ -147,9 +145,10 @@ statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.ZIndex = 4
 statusLabel.Parent = bodyFrame
 
-local function setStatus(text)
-	if statusLabel and statusLabel.Parent and runtime.active and _G.SandHubRuntime == runtime then
-		statusLabel.Text = "Status: " .. tostring(text)
+local function setStatus(value)
+	if statusLabel and statusLabel.Parent and runtime.active
+		and _G.SandHubRuntime == runtime then
+		statusLabel.Text = "Status: " .. tostring(value)
 	end
 end
 
@@ -162,14 +161,14 @@ local function createToggle(labelText, yPos, stateKey)
 	btn.TextColor3 = Color3.new(1, 1, 1)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 13
-	btn.AutoButtonColor = true
 	btn.Active = true
 	btn.ZIndex = 6
 	btn.Parent = bodyFrame
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
 	local lastPress = 0
-	local function handleToggle()
+
+	btn.Activated:Connect(function()
 		local now = os.clock()
 		if now - lastPress < 0.15 then
 			return
@@ -177,6 +176,7 @@ local function createToggle(labelText, yPos, stateKey)
 		lastPress = now
 
 		runtime[stateKey] = not runtime[stateKey]
+
 		if stateKey == "autoSell" then
 			runtime.sellCooldownUntil = 0
 		elseif stateKey == "autoUpgrade" then
@@ -188,25 +188,27 @@ local function createToggle(labelText, yPos, stateKey)
 			end
 		end
 
-		local isOn = runtime[stateKey]
-		btn.Text = labelText .. (isOn and ": ON" or ": OFF")
-		btn.BackgroundColor3 = isOn and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-		setStatus((runtime.autoSell or runtime.autoUpgrade) and "Active" or "Idle")
-	end
+		local enabled = runtime[stateKey]
+		btn.Text = labelText .. (enabled and ": ON" or ": OFF")
+		btn.BackgroundColor3 = enabled
+			and Color3.fromRGB(35, 130, 80)
+			or Color3.fromRGB(36, 42, 56)
 
-	-- Activated fires for mouse, touch, and gamepad. Connecting both events
-	-- can toggle twice from one physical click.
-	btn.Activated:Connect(handleToggle)
+		setStatus((runtime.autoSell or runtime.autoUpgrade) and "Active" or "Idle")
+	end)
 end
 
 createToggle("Auto Sell", 30, "autoSell")
 createToggle("Auto Upgrade", 74, "autoUpgrade")
 
 local isMinimized = false
+
 minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	bodyFrame.Visible = not isMinimized
-	mainFrame.Size = isMinimized and UDim2.fromOffset(245, 34) or UDim2.fromOffset(245, 172)
+	mainFrame.Size = isMinimized
+		and UDim2.fromOffset(245, 34)
+		or UDim2.fromOffset(245, 172)
 	minBtn.Text = isMinimized and "+" or "-"
 end)
 
@@ -214,32 +216,43 @@ closeBtn.MouseButton1Click:Connect(function()
 	runtime.active = false
 	runtime.autoSell = false
 	runtime.autoUpgrade = false
+
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
 	if root then
 		root.Anchored = false
 	end
 	if hum then
 		hum.PlatformStand = false
 	end
+
 	screenGui:Destroy()
 end)
 
+-- Dragging
+
 do
 	local dragging = false
-	local dragStart = nil
-	local frameStart = nil
-	titleBar.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+	local dragStart
+	local frameStart
+
+	titleBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
-			dragStart = inp.Position
+			dragStart = input.Position
 			frameStart = mainFrame.Position
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(inp)
-		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-			local delta = inp.Position - dragStart
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (
+			input.UserInputType == Enum.UserInputType.MouseMovement
+			or input.UserInputType == Enum.UserInputType.Touch
+		) then
+			local delta = input.Position - dragStart
 			mainFrame.Position = UDim2.new(
 				frameStart.X.Scale,
 				frameStart.X.Offset + delta.X,
@@ -248,135 +261,132 @@ do
 			)
 		end
 	end)
-	UserInputService.InputEnded:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end)
 end
 
+-- General helpers
+
 local function parseNumber(raw)
-	if type(raw) ~= "string" then return nil end
+	if type(raw) ~= "string" then
+		return nil
+	end
+
 	local lower = string.lower(raw):gsub(",", ""):gsub("%s+", "")
 	local suffixes = {
-		k = 1e3, m = 1e6, b = 1e9, t = 1e12,
-		qa = 1e15, qi = 1e18,
+		k = 1e3,
+		m = 1e6,
+		b = 1e9,
+		t = 1e12,
+		qa = 1e15,
+		qi = 1e18,
 	}
-	-- Prefer a number followed by a recognized suffix (e.g. 1.2K).
+
 	local amount, suffix = lower:match("([%d%.]+)([a-z]+)$")
 	if amount then
-		local n = tonumber(amount)
-		if n then return n * (suffixes[suffix] or 1) end
+		local number = tonumber(amount)
+		if number then
+			return number * (suffixes[suffix] or 1)
+		end
 	end
-	-- Otherwise extract the first ordinary number from text such as "600 Coins".
+
 	local plain = lower:match("[%d%.]+")
 	return plain and tonumber(plain) or nil
 end
 
+local function normalizeUiText(value)
+	return string.lower(tostring(value or "")):gsub("%s+", "")
+end
+
 local function getMainGui()
-	return playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
+	return playerGui:FindFirstChild("Gui")
+		or StarterGui:FindFirstChild("Gui")
 end
 
 local function getPlayerCoins()
-	local g = getMainGui()
-	if g then
-		local buttons = g:FindFirstChild("Buttons")
+	local gui = getMainGui()
+
+	if gui then
+		local buttons = gui:FindFirstChild("Buttons")
 		local coinsNode = buttons and buttons:FindFirstChild("Coins")
+
 		if coinsNode then
-			if (coinsNode:IsA("TextLabel") or coinsNode:IsA("TextButton")) and coinsNode.Visible then
-				local n = parseNumber(coinsNode.Text)
-				if n then
-					return n
+			if coinsNode:IsA("TextLabel") or coinsNode:IsA("TextButton") then
+				if coinsNode.Visible then
+					local number = parseNumber(coinsNode.Text)
+					if number then
+						return number
+					end
 				end
 			end
-			for _, d in ipairs(coinsNode:GetDescendants()) do
-				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
-					local n = parseNumber(d.Text)
-					if n then
-						return n
+
+			for _, descendant in ipairs(coinsNode:GetDescendants()) do
+				if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+					if descendant.Visible then
+						local number = parseNumber(descendant.Text)
+						if number then
+							return number
+						end
 					end
 				end
 			end
 		end
 	end
-	local ls = player:FindFirstChild("leaderstats")
-	if ls then
-		for _, stat in ipairs(ls:GetChildren()) do
-			local statName = string.lower(stat.Name)
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if leaderstats then
+		for _, stat in ipairs(leaderstats:GetChildren()) do
+			local name = string.lower(stat.Name)
+
 			if stat:IsA("ValueBase")
-				and (string.find(statName, "coin", 1, true)
-					or string.find(statName, "cash", 1, true)
-					or string.find(statName, "money", 1, true)) then
+				and (
+					string.find(name, "coin", 1, true)
+					or string.find(name, "cash", 1, true)
+					or string.find(name, "money", 1, true)
+				) then
 				local value = tonumber(stat.Value)
-				if value then return value end
+				if value then
+					return value
+				end
 			end
 		end
 	end
+
 	return nil
 end
 
-local function safeFireSignal(sig)
-	if not sig then
-		return
-	end
-	pcall(function()
-		if typeof(firesignal) == "function" then
-			firesignal(sig)
-		end
-	end)
-	pcall(function()
-		if typeof(getconnections) == "function" then
-			local conns = getconnections(sig)
-			if type(conns) == "table" then
-				for _, conn in ipairs(conns) do
-					if type(conn) == "table" and type(conn.Fire) == "function" then
-						pcall(function()
-							conn:Fire()
-						end)
-					elseif typeof(conn) == "RBXScriptConnection" then
-						-- RBXScriptConnection has no Fire method
-					end
-				end
-			end
-		end
-	end)
-end
-
-local function fireSingleButton(btn)
-	if not btn or not btn:IsA("GuiButton") then
+local function triggerGuiButton(object)
+	if not object then
 		return false
 	end
-	-- Activate once. The previous code called Activate and also fired several
-	-- signals, which could run the same category action multiple times.
-	local ok = pcall(function()
-		btn:Activate()
-	end)
-	return ok
-end
 
-local function triggerGuiButton(obj)
-	if not obj then
-		return false
+	if object:IsA("GuiButton") then
+		return pcall(function()
+			object:Activate()
+		end)
 	end
-	if obj:IsA("GuiButton") then
-		return fireSingleButton(obj)
-	end
-	-- Some game controls are Frames containing one actual button.
-	-- Activate only the first visible button, never every nested button.
-	for _, d in ipairs(obj:GetDescendants()) do
-		if d:IsA("GuiButton") and d.Visible then
-			return fireSingleButton(d)
+
+	for _, descendant in ipairs(object:GetDescendants()) do
+		if descendant:IsA("GuiButton") and descendant.Visible then
+			return pcall(function()
+				descendant:Activate()
+			end)
 		end
 	end
+
 	return false
 end
 
+-- Character and movement helpers
+
 local function getRootPart()
-	local ch = player.Character
-	if not ch then
-		return nil
-	end
-	return ch:FindFirstChild("HumanoidRootPart")
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
 local function zeroCharacterVelocities(char, root)
@@ -388,6 +398,7 @@ local function zeroCharacterVelocities(char, root)
 			end
 		end
 	end
+
 	if root then
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
@@ -396,43 +407,51 @@ end
 
 local function getTargetCFrame(inst, yOffset)
 	yOffset = yOffset or 2.5
+
 	if not inst then
 		return nil
 	end
+
 	if inst:IsA("BasePart") then
 		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5 + yOffset, 0)
 	end
+
 	if inst:IsA("Model") then
-		local ok, piv = pcall(function()
+		local ok, pivot = pcall(function()
 			return inst:GetPivot()
 		end)
-		if ok and typeof(piv) == "CFrame" then
-			return piv + Vector3.new(0, yOffset, 0)
+
+		if ok and typeof(pivot) == "CFrame" then
+			return pivot + Vector3.new(0, yOffset, 0)
 		end
-		for _, d in ipairs(inst:GetDescendants()) do
-			if d:IsA("BasePart") then
-				return d.CFrame + Vector3.new(0, d.Size.Y * 0.5 + yOffset, 0)
+
+		for _, descendant in ipairs(inst:GetDescendants()) do
+			if descendant:IsA("BasePart") then
+				return descendant.CFrame
+					+ Vector3.new(0, descendant.Size.Y * 0.5 + yOffset, 0)
 			end
 		end
 	end
+
 	return nil
 end
 
 local function fireTouchOnce(inst)
 	local root = getRootPart()
-	if not root or not inst then
+
+	if not root or not inst or typeof(firetouchinterest) ~= "function" then
 		return
 	end
-	-- firetouchinterest is executor-specific; check the function itself.
-	if typeof(firetouchinterest) ~= "function" then
-		return
-	end
-	local targetPart = inst:IsA("BasePart") and inst or inst:FindFirstChildWhichIsA("BasePart", true)
-	if targetPart then
+
+	local part = inst:IsA("BasePart")
+		and inst
+		or inst:FindFirstChildWhichIsA("BasePart", true)
+
+	if part then
 		pcall(function()
-			firetouchinterest(root, targetPart, 0)
+			firetouchinterest(root, part, 0)
 			task.wait(0.05)
-			firetouchinterest(root, targetPart, 1)
+			firetouchinterest(root, part, 1)
 		end)
 	end
 end
@@ -440,30 +459,35 @@ end
 local function moveToCFrame(cf, inst, doTouch)
 	local char = player.Character
 	local root = getRootPart()
+
 	if not char or not root or not cf then
 		return
 	end
+
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum then
 		hum.PlatformStand = false
 		hum.Sit = false
 	end
 
-	local _, yRot, _ = cf:ToEulerAnglesYXZ()
-	-- Keep the character clear of the hut/table so it does not spawn inside geometry.
-	local uprightPos = cf.Position + Vector3.new(0, 4.5, 0)
-	local uprightCF = CFrame.new(uprightPos) * CFrame.Angles(0, yRot, 0)
+	local _, yRotation = cf:ToEulerAnglesYXZ()
+	local uprightPosition = cf.Position + Vector3.new(0, 4.5, 0)
+	local uprightCFrame = CFrame.new(uprightPosition)
+		* CFrame.Angles(0, yRotation, 0)
 
 	root.Anchored = true
 	zeroCharacterVelocities(char, root)
-	root.CFrame = uprightCF
-	task.wait(0.30)
+	root.CFrame = uprightCFrame
+	task.wait(0.3)
+
 	zeroCharacterVelocities(char, root)
 	root.Anchored = false
+
 	if hum then
 		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 	end
-	task.wait(0.10)
+
+	task.wait(0.1)
 	zeroCharacterVelocities(char, root)
 
 	if doTouch and inst then
@@ -473,55 +497,171 @@ local function moveToCFrame(cf, inst, doTouch)
 	end
 end
 
-local function findNearestWorkspaceHut(hutName, originPos)
-	local bestCF, bestInst, bestDist = nil, nil, math.huge
+local function findNearestWorkspaceHut(hutName, originPosition)
+	local bestCFrame
+	local bestInstance
+	local bestDistance = math.huge
+
 	for _, child in ipairs(workspace:GetChildren()) do
 		if child.Name == hutName then
 			local cf = getTargetCFrame(child, 2.5)
+
 			if cf then
-				local dist = (cf.Position - originPos).Magnitude
-				if dist < bestDist then
-					bestDist = dist
-					bestCF = cf
-					bestInst = child
+				local distance = (cf.Position - originPosition).Magnitude
+
+				if distance < bestDistance then
+					bestDistance = distance
+					bestCFrame = cf
+					bestInstance = child
 				end
 			end
 		end
 	end
-	return bestCF, bestInst
+
+	return bestCFrame, bestInstance
 end
 
 local function isBackpackFull()
-	local g = getMainGui()
-	local popups = g and g:FindFirstChild("Popups")
+	local gui = getMainGui()
+	local popups = gui and gui:FindFirstChild("Popups")
 	local fullGui = popups and popups:FindFirstChild("BackpackFull")
-	if fullGui and fullGui:IsA("GuiObject") and fullGui.Visible then
-		return true
-	end
-	return false
+
+	return fullGui ~= nil
+		and fullGui:IsA("GuiObject")
+		and fullGui.Visible
 end
 
-local function normalizeUiText(value)
-	return string.lower(tostring(value or ""):gsub("%s+", ""))
+-- Shop discovery helpers
+
+local function isVisibleGui(object)
+	if not object or not object:IsA("GuiObject") then
+		return false
+	end
+
+	local current = object
+
+	while current and current ~= playerGui do
+		if current:IsA("GuiObject") and not current.Visible then
+			return false
+		end
+		current = current.Parent
+	end
+
+	return true
+end
+
+local function getText(object)
+	if object:IsA("TextLabel") or object:IsA("TextButton") then
+		return object.Text or ""
+	end
+	return ""
+end
+
+local function hasCategoryButtons(object)
+	if not object then
+		return false
+	end
+
+	local hasBackpack = false
+	local hasTools = false
+
+	for _, descendant in ipairs(object:GetDescendants()) do
+		if descendant:IsA("GuiButton") and isVisibleGui(descendant) then
+			local text = normalizeUiText(descendant.Name .. " " .. getText(descendant))
+
+			for _, child in ipairs(descendant:GetDescendants()) do
+				if child:IsA("TextLabel") or child:IsA("TextButton") then
+					text ..= " " .. normalizeUiText(child.Text)
+				end
+			end
+
+			if string.find(text, "backpack", 1, true) then
+				hasBackpack = true
+			end
+
+			if string.find(text, "tools", 1, true)
+				or string.find(text, "shovel", 1, true) then
+				hasTools = true
+			end
+		end
+	end
+
+	return hasBackpack and hasTools
+end
+
+local function getCategoryFrame()
+	local gui = getMainGui()
+	if not gui then
+		return nil
+	end
+
+	-- Find the actual "Select A Category" heading rather than assuming
+	-- the game's ScreenGui object has a particular instance name.
+	for _, object in ipairs(gui:GetDescendants()) do
+		if (object:IsA("TextLabel") or object:IsA("TextButton"))
+			and isVisibleGui(object) then
+
+			local text = normalizeUiText(object.Text)
+
+			if text == "selectacategory" then
+				local ancestor = object.Parent
+
+				for _ = 1, 8 do
+					if not ancestor or ancestor == gui then
+						break
+					end
+
+					if ancestor:IsA("GuiObject")
+						and isVisibleGui(ancestor)
+						and hasCategoryButtons(ancestor) then
+						return ancestor
+					end
+
+					ancestor = ancestor.Parent
+				end
+			end
+		end
+	end
+
+	-- Fallback: locate a visible container holding both category buttons.
+	for _, object in ipairs(gui:GetDescendants()) do
+		if object:IsA("GuiObject")
+			and isVisibleGui(object)
+			and hasCategoryButtons(object) then
+
+			local parent = object.Parent
+			if parent and parent:IsA("GuiObject")
+				and hasCategoryButtons(parent) then
+				return parent
+			end
+
+			return object
+		end
+	end
+
+	return nil
 end
 
 local function findCategoryButton(category, categoryFrame)
-	if not categoryFrame or not categoryFrame.Visible then
+	if not categoryFrame then
 		return nil
 	end
 
 	local wanted = category == "Shovel"
-		and { "tools", "tool", "shovel", "shovels" }
-		or { "backpacks", "backpack" }
+		and {"tools", "tool", "shovel", "shovels"}
+		or {"backpacks", "backpack"}
 
-	local exactMatch, partialMatch = nil, nil
-	for _, obj in ipairs(categoryFrame:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Visible then
-			local candidates = { normalizeUiText(obj.Name) }
-			if obj:IsA("TextButton") then
-				table.insert(candidates, normalizeUiText(obj.Text))
-			end
-			for _, child in ipairs(obj:GetDescendants()) do
+	local exact
+	local partial
+
+	for _, object in ipairs(categoryFrame:GetDescendants()) do
+		if object:IsA("GuiButton") and isVisibleGui(object) then
+			local candidates = {
+				normalizeUiText(object.Name),
+				normalizeUiText(getText(object)),
+			}
+
+			for _, child in ipairs(object:GetDescendants()) do
 				if child:IsA("TextLabel") or child:IsA("TextButton") then
 					table.insert(candidates, normalizeUiText(child.Text))
 				end
@@ -530,105 +670,177 @@ local function findCategoryButton(category, categoryFrame)
 			for _, candidate in ipairs(candidates) do
 				for _, label in ipairs(wanted) do
 					if candidate == label then
-						exactMatch = exactMatch or obj
-					elseif candidate ~= "" and string.find(candidate, label, 1, true) then
-						partialMatch = partialMatch or obj
+						exact = exact or object
+					elseif candidate ~= ""
+						and string.find(candidate, label, 1, true) then
+						partial = partial or object
 					end
 				end
 			end
 		end
 	end
-	return exactMatch or partialMatch
-end
 
-local function findNamedGui(root, wantedName)
-	if not root then return nil end
-	local direct = root:FindFirstChild(wantedName)
-	if direct and direct:IsA("GuiObject") then
-		return direct
-	end
-	for _, obj in ipairs(root:GetDescendants()) do
-		if obj.Name == wantedName and obj:IsA("GuiObject") then
-			return obj
-		end
-	end
-	return nil
-end
-
-local function getCategoryFrame()
-	return findNamedGui(getMainGui(), "SelectUpgradeCategory")
-end
-
-local function getUpgradeShopGui()
-	return findNamedGui(getMainGui(), "UpgradeShop")
+	return exact or partial
 end
 
 local function findBuyButton(shop)
 	if not shop then
 		return nil
 	end
-	local direct = shop:FindFirstChild("Buy", true)
-	if direct then
-		return direct
-	end
-	for _, d in ipairs(shop:GetDescendants()) do
-		if d:IsA("GuiObject") then
-			local dn = string.lower(d.Name)
-			local dt = ((d:IsA("TextLabel") or d:IsA("TextButton")) and string.lower(d.Text)) or ""
-			if string.find(dn, "buy", 1, true) or string.find(dt, "buy", 1, true) then
-				return d
+
+	for _, object in ipairs(shop:GetDescendants()) do
+		if object:IsA("GuiButton") and isVisibleGui(object) then
+			local text = normalizeUiText(getText(object))
+			local name = normalizeUiText(object.Name)
+
+			if text == "buy"
+				or text == "purchase"
+				or name == "buy"
+				or name == "purchase" then
+				return object
+			end
+
+			for _, child in ipairs(object:GetDescendants()) do
+				if child:IsA("TextLabel") or child:IsA("TextButton") then
+					local childText = normalizeUiText(child.Text)
+					if childText == "buy" or childText == "purchase" then
+						return object
+					end
+				end
 			end
 		end
 	end
+
+	-- Some shops put the price directly on the purchase button.
+	for _, object in ipairs(shop:GetDescendants()) do
+		if object:IsA("GuiButton") and isVisibleGui(object) then
+			local text = string.lower(getText(object))
+			if string.find(text, "buy", 1, true) then
+				return object
+			end
+		end
+	end
+
 	return nil
 end
 
-local function getItemCost(buyBtn, shop)
-	local function isEquippedText(s)
-		return type(s) == "string" and string.find(string.lower(s), "equip", 1, true) ~= nil
+local function getUpgradeShopGui()
+	local gui = getMainGui()
+	if not gui then
+		return nil
 	end
 
-	if buyBtn then
-		local txt = ((buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton")) and buyBtn.Text) or ""
-		if isEquippedText(txt) then
-			return nil
-		end
-		for _, d in ipairs(buyBtn:GetDescendants()) do
-			if (d:IsA("TextLabel") or d:IsA("TextButton")) and isEquippedText(d.Text) then
-				return nil
+	local categoryFrame = getCategoryFrame()
+
+	-- Prefer the game's known name if it exists and is visible.
+	local named = gui:FindFirstChild("UpgradeShop", true)
+	if named and named:IsA("GuiObject") and isVisibleGui(named) then
+		return named
+	end
+
+	-- Otherwise discover the visible panel containing the Buy button.
+	local buyButton = findBuyButton(gui)
+
+	if buyButton then
+		local ancestor = buyButton.Parent
+
+		for _ = 1, 10 do
+			if not ancestor or ancestor == gui then
+				break
 			end
-		end
-		for _, fieldName in ipairs({ "Amount", "Coins", "Price", "Cost" }) do
-			local f = buyBtn:FindFirstChild(fieldName, true)
-			if f and (f:IsA("TextLabel") or f:IsA("TextButton")) then
-				local num = parseNumber(f.Text)
-				if num and num > 0 then
-					return num
-				end
+
+			if ancestor:IsA("GuiObject")
+				and isVisibleGui(ancestor)
+				and ancestor ~= categoryFrame then
+				return ancestor
 			end
-		end
-		local directNum = parseNumber(txt)
-		if directNum and directNum > 0 then
-			return directNum
-		end
-		for _, d in ipairs(buyBtn:GetDescendants()) do
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
-				local num = parseNumber(d.Text)
-				if num and num > 0 then
-					return num
-				end
-			end
+
+			ancestor = ancestor.Parent
 		end
 	end
 
-	if shop then
-		for _, d in ipairs(shop:GetDescendants()) do
-			if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible and not isEquippedText(d.Text) then
-				local dn = string.lower(d.Name)
-				if string.find(dn, "cost", 1, true) or string.find(dn, "price", 1, true) or string.find(dn, "amount", 1, true) or string.find(dn, "coin", 1, true) or string.find(dn, "buy", 1, true) then
-					local num = parseNumber(d.Text)
-					if num and num > 0 then
-						return num
+	return nil
+end
+
+-- ReplicatedStorage price lookup
+
+local function getPriceFolder(category)
+	if category == "Shovel" then
+		return ReplicatedStorage:FindFirstChild("Shovels")
+	elseif category == "Backpack" then
+		return ReplicatedStorage:FindFirstChild("Backpacks")
+	end
+
+	return nil
+end
+
+local function getPriceValue(item)
+	if not item then
+		return nil
+	end
+
+	local priceObject = item:FindFirstChild("Price")
+
+	if priceObject and priceObject:IsA("ValueBase") then
+		return tonumber(priceObject.Value)
+	end
+
+	if priceObject then
+		local number = parseNumber(tostring(priceObject.Value))
+		if number then
+			return number
+		end
+	end
+
+	local attribute = item:GetAttribute("Price")
+	if attribute ~= nil then
+		return tonumber(attribute)
+	end
+
+	return nil
+end
+
+local function getVisibleShopText(shop)
+	local texts = {}
+
+	if not shop then
+		return texts
+	end
+
+	for _, object in ipairs(shop:GetDescendants()) do
+		if (object:IsA("TextLabel") or object:IsA("TextButton"))
+			and isVisibleGui(object) then
+			local text = object.Text
+			if text and text ~= "" then
+				table.insert(texts, text)
+			end
+		end
+	end
+
+	return texts
+end
+
+local function getReplicatedItemCost(category, shop)
+	local folder = getPriceFolder(category)
+	if not folder then
+		return nil
+	end
+
+	local visibleTexts = getVisibleShopText(shop)
+
+	-- Match the selected item name displayed in the shop against the
+	-- item names in ReplicatedStorage.
+	for _, item in ipairs(folder:GetChildren()) do
+		local itemName = normalizeUiText(item.Name)
+
+		if itemName ~= "" then
+			for _, displayedText in ipairs(visibleTexts) do
+				local displayed = normalizeUiText(displayedText)
+
+				if displayed == itemName then
+					local price = getPriceValue(item)
+					if price and price > 0 then
+						return price
 					end
 				end
 			end
@@ -638,147 +850,254 @@ local function getItemCost(buyBtn, shop)
 	return nil
 end
 
-local function snapshotShopState(shop, buyBtn)
-	local items = {}
-	if buyBtn and (buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton")) then
-		table.insert(items, buyBtn.Text)
+local function getItemCost(category, buyButton, shop)
+	-- Prefer the game's actual item data when the selected item name matches.
+	local replicatedCost = getReplicatedItemCost(category, shop)
+	if replicatedCost then
+		return replicatedCost
 	end
-	if buyBtn then
-		for _, d in ipairs(buyBtn:GetDescendants()) do
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
-				table.insert(items, d.Text)
+
+	if buyButton then
+		local buttonText = getText(buyButton)
+
+		if string.find(string.lower(buttonText), "equip", 1, true) then
+			return nil
+		end
+
+		for _, fieldName in ipairs({"Amount", "Coins", "Price", "Cost"}) do
+			local field = buyButton:FindFirstChild(fieldName, true)
+
+			if field and (field:IsA("TextLabel") or field:IsA("TextButton")) then
+				local number = parseNumber(field.Text)
+				if number and number > 0 then
+					return number
+				end
+			end
+		end
+
+		local direct = parseNumber(buttonText)
+		if direct and direct > 0 then
+			return direct
+		end
+
+		for _, descendant in ipairs(buyButton:GetDescendants()) do
+			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+				local number = parseNumber(descendant.Text)
+				if number and number > 0 then
+					return number
+				end
 			end
 		end
 	end
+
 	if shop then
-		for _, d in ipairs(shop:GetDescendants()) do
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
-				table.insert(items, d.Text)
+		for _, object in ipairs(shop:GetDescendants()) do
+			if (object:IsA("TextLabel") or object:IsA("TextButton"))
+				and isVisibleGui(object) then
+
+				local name = string.lower(object.Name)
+				local text = object.Text or ""
+
+				if not string.find(string.lower(text), "equip", 1, true)
+					and (
+						string.find(name, "price", 1, true)
+						or string.find(name, "cost", 1, true)
+						or string.find(name, "amount", 1, true)
+						or string.find(name, "coin", 1, true)
+					) then
+
+					local number = parseNumber(text)
+					if number and number > 0 then
+						return number
+					end
+				end
 			end
 		end
 	end
-	return table.concat(items, "|")
+
+	return nil
+end
+
+local function snapshotShopState(shop)
+	local values = {}
+
+	if shop then
+		for _, object in ipairs(shop:GetDescendants()) do
+			if object:IsA("TextLabel") or object:IsA("TextButton") then
+				table.insert(values, object.Name .. ":" .. tostring(object.Text))
+			end
+		end
+	end
+
+	return table.concat(values, "|")
 end
 
 local function clickVisibleConfirmation()
-	-- The recorded shop video shows a Yes/No confirmation after pressing Buy.
-	for _, root in ipairs({ playerGui, getMainGui() }) do
-		if root then
-			for _, obj in ipairs(root:GetDescendants()) do
-				if obj:IsA("TextButton") and obj.Visible then
-					local t = string.lower((obj.Text or ""):gsub("%s+", ""))
-					if t == "yes" or t == "yes!" then
-						triggerGuiButton(obj)
-						return true
-					end
-				end
-			end
-		end
-	end
-	return false
-end
+	local gui = playerGui
 
-local function scanAndPurchase(shop, buyBtn, dirBtn, coins, allowPurchase)
-	local lowestCost = nil
+	for _, object in ipairs(gui:GetDescendants()) do
+		if object:IsA("TextButton") and isVisibleGui(object) then
+			local text = normalizeUiText(object.Text)
 
-	local function checkCurrent()
-		local currentCoins = getPlayerCoins()
-		-- During a price-only scan, the coin value is not used to purchase.
-		-- During the purchase pass, require a fresh live balance.
-		if not allowPurchase then
-			currentCoins = currentCoins or coins
-		end
-
-		local cost = getItemCost(buyBtn, shop)
-		if cost and cost > 0 then
-			if not lowestCost or cost < lowestCost then
-				lowestCost = cost
-			end
-			setStatus("Checking price: " .. tostring(cost) .. " coins")
-
-			if allowPurchase and currentCoins ~= nil
-				and currentCoins >= cost and buyBtn and buyBtn.Visible then
-				local label = (buyBtn:IsA("TextButton") and string.lower(buyBtn.Text)) or ""
-				if string.find(label, "equipped", 1, true)
-					or string.find(label, "equip", 1, true) then
-					return false
-				end
-
-				setStatus("Affordable upgrade found (" .. tostring(cost) .. ")")
-				triggerGuiButton(buyBtn)
-				task.wait(0.35)
-				clickVisibleConfirmation()
-				task.wait(0.75)
+			if text == "yes" or text == "yes!" then
+				triggerGuiButton(object)
 				return true
 			end
 		end
+	end
+
+	return false
+end
+
+local function findDirectionButton(shop, direction)
+	if not shop then
+		return nil
+	end
+
+	local wanted = direction == "Right"
+		and {"right", "next", "forward"}
+		or {"left", "previous", "prev", "back"}
+
+	for _, object in ipairs(shop:GetDescendants()) do
+		if object:IsA("GuiButton") and isVisibleGui(object) then
+			local name = normalizeUiText(object.Name)
+			local text = normalizeUiText(getText(object))
+
+			for _, candidate in ipairs(wanted) do
+				if name == candidate or text == candidate then
+					return object
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
+	local lowestCost
+	local seenStates = {}
+
+	local function checkCurrent()
+		local cost = getItemCost(category, buyButton, shop)
+
+		if not cost or cost <= 0 then
+			return false
+		end
+
+		if not lowestCost or cost < lowestCost then
+			lowestCost = cost
+		end
+
+		setStatus(
+			"Checking " .. (category == "Shovel" and "Tools" or "Backpacks")
+			.. ": " .. tostring(cost)
+		)
+
+		if allowPurchase then
+			local currentCoins = getPlayerCoins()
+
+			if currentCoins == nil then
+				return false
+			end
+
+			if currentCoins >= cost and buyButton and isVisibleGui(buyButton) then
+				local buttonText = string.lower(getText(buyButton))
+
+				if string.find(buttonText, "equip", 1, true) then
+					return false
+				end
+
+				setStatus("Buying upgrade: " .. tostring(cost))
+				triggerGuiButton(buyButton)
+				task.wait(0.4)
+				clickVisibleConfirmation()
+				task.wait(0.7)
+
+				return true
+			end
+		end
+
 		return false
 	end
 
-	-- Read the currently selected item before navigating.
+	-- Read the currently selected item.
 	for _ = 1, 20 do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, lowestCost, false
 		end
+
 		if checkCurrent() then
 			return true, lowestCost, true
 		end
+
 		if lowestCost then
 			break
 		end
+
 		task.wait(0.15)
 	end
 
-	-- If this category has no navigation control, the displayed item is the
-	-- complete list available to this panel.
-	if not dirBtn then
-		return false, lowestCost, lowestCost ~= nil
+	if not lowestCost then
+		return false, nil, false
 	end
 
-	-- Track previously-seen UI states. A repeated state means the item carousel
-	-- has looped, so every distinct state encountered has been inspected.
-	local initialState = snapshotShopState(shop, buyBtn)
-	local seenStates = { [initialState] = true }
-	local navigationComplete = false
+	local state = snapshotShopState(shop)
+	seenStates[state] = true
 
-	for _ = 1, 40 do
+	-- Move through the carousel until it loops back to an already seen item.
+	local directionButton = findDirectionButton(shop, "Right")
+
+	if not directionButton then
+		directionButton = findDirectionButton(shop, "Left")
+	end
+
+	if not directionButton then
+		return false, lowestCost, true
+	end
+
+	for _ = 1, 50 do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, lowestCost, false
 		end
 
-		local previousState = snapshotShopState(shop, buyBtn)
-		if not triggerGuiButton(dirBtn) then
-			navigationComplete = true
-			break
+		local previousState = snapshotShopState(shop)
+
+		if not triggerGuiButton(directionButton) then
+			return false, lowestCost, false
 		end
 
-		task.wait(0.45)
+		task.wait(0.4)
 
-		-- Wait for the newly selected item's price text to finish updating.
-		local freshBuyBtn = findBuyButton(shop)
-		local newCost = freshBuyBtn and getItemCost(freshBuyBtn, shop)
+		shop = getUpgradeShopGui()
+		if not shop or not isVisibleGui(shop) then
+			return false, lowestCost, false
+		end
+
+		buyButton = findBuyButton(shop)
+
 		for _ = 1, 12 do
-			if freshBuyBtn then
-				buyBtn = freshBuyBtn
+			if buyButton then
+				local newCost = getItemCost(category, buyButton, shop)
+				if newCost and newCost > 0 then
+					break
+				end
 			end
-			newCost = getItemCost(buyBtn, shop)
-			if newCost and newCost > 0 then
-				break
-			end
+
 			task.wait(0.1)
-			freshBuyBtn = findBuyButton(shop)
+			buyButton = findBuyButton(shop)
 		end
 
-		local currentState = snapshotShopState(shop, buyBtn)
+		local currentState = snapshotShopState(shop)
+
 		if currentState == previousState then
-			navigationComplete = true
-			break
+			return false, lowestCost, true
 		end
 
 		if seenStates[currentState] then
-			navigationComplete = true
-			break
+			return false, lowestCost, true
 		end
+
 		seenStates[currentState] = true
 
 		if checkCurrent() then
@@ -786,31 +1105,31 @@ local function scanAndPurchase(shop, buyBtn, dirBtn, coins, allowPurchase)
 		end
 	end
 
-	return false, lowestCost, navigationComplete and lowestCost ~= nil
+	return false, lowestCost, false
 end
 
 local function returnToCategoryPicker()
 	local categoryFrame = getCategoryFrame()
-	if categoryFrame and categoryFrame.Visible then
+
+	if categoryFrame and isVisibleGui(categoryFrame) then
 		return true
 	end
 
 	local shop = getUpgradeShopGui()
-	if not shop or not shop.Visible then
+	if not shop then
 		return false
 	end
 
-	local backButton = nil
-	for _, obj in ipairs(shop:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Visible then
-			local nameText = string.lower(obj.Name)
-			local buttonText = obj:IsA("TextButton") and normalizeUiText(obj.Text) or ""
-			if buttonText == "back" or string.find(nameText, "back", 1, true) then
-				backButton = obj
+	local backButton
+
+	for _, object in ipairs(shop:GetDescendants()) do
+		if object:IsA("GuiButton") and isVisibleGui(object) then
+			local name = normalizeUiText(object.Name)
+			local text = normalizeUiText(getText(object))
+
+			if name == "back" or text == "back" then
+				backButton = object
 				break
-			elseif buttonText == "x" or buttonText == "×" or buttonText == "✕"
-				or string.find(nameText, "close", 1, true) then
-				backButton = backButton or obj
 			end
 		end
 	end
@@ -820,39 +1139,37 @@ local function returnToCategoryPicker()
 	end
 
 	triggerGuiButton(backButton)
-	for _ = 1, 20 do
+
+	for _ = 1, 25 do
 		task.wait(0.15)
+
 		categoryFrame = getCategoryFrame()
-		if categoryFrame and categoryFrame.Visible then
+		if categoryFrame and isVisibleGui(categoryFrame) then
 			return true
 		end
 	end
+
 	return false
 end
 
 local function closeShopOnce()
-	local g = getMainGui()
-	if not g then return true end
+	local categoryFrame = getCategoryFrame()
+	local shop = getUpgradeShopGui()
 
-	-- Only touch the two known shop panels. Do not hide ancestors discovered
-	-- from arbitrary labels, since those can include unrelated category buttons.
-	local panels = {}
-	local upgradePanel = findNamedGui(g, "UpgradeShop")
-	local categoryPanel = findNamedGui(g, "SelectUpgradeCategory")
-	if upgradePanel then table.insert(panels, upgradePanel) end
-	if categoryPanel then table.insert(panels, categoryPanel) end
-
-	for _, panel in ipairs(panels) do
+	for _, panel in ipairs({shop, categoryFrame}) do
 		if panel and panel.Parent and panel.Visible then
-			local closeButton = nil
-			for _, obj in ipairs(panel:GetDescendants()) do
-				if obj:IsA("GuiButton") and obj.Visible then
-					local nameText = string.lower(obj.Name)
-					local buttonText = obj:IsA("TextButton")
-						and normalizeUiText(obj.Text) or ""
-					if buttonText == "x" or buttonText == "×" or buttonText == "✕"
-						or string.find(nameText, "close", 1, true) then
-						closeButton = obj
+			local closeButton
+
+			for _, object in ipairs(panel:GetDescendants()) do
+				if object:IsA("GuiButton") and isVisibleGui(object) then
+					local name = normalizeUiText(object.Name)
+					local text = normalizeUiText(getText(object))
+
+					if name == "close"
+						or text == "x"
+						or text == "×"
+						or text == "✕" then
+						closeButton = object
 						break
 					end
 				end
@@ -863,218 +1180,180 @@ local function closeShopOnce()
 				task.wait(0.3)
 			end
 
-			-- If the game's close handler did not hide this known panel,
-			-- hide only that panel locally as a final UI cleanup.
+			-- Only hide the discovered shop panel after both categories
+			-- have already been checked successfully.
 			if panel.Parent and panel.Visible then
 				panel.Visible = false
 			end
 		end
 	end
 
-	local shop = getUpgradeShopGui()
-	local category = getCategoryFrame()
-	return not (shop and shop.Visible) and not (category and category.Visible)
+	shop = getUpgradeShopGui()
+	categoryFrame = getCategoryFrame()
+
+	return not (shop and shop.Visible)
+		and not (categoryFrame and categoryFrame.Visible)
 end
 
-local function canAffordAnyKnownUpgrade(coins)
-	if not coins or coins <= 0 then
-		return false
-	end
+-- Category scan and purchase
 
-	local bpCost = runtime.minBpCost
-	local shCost = runtime.minShCost
-
-	-- Discover any category whose cheapest upgrade price is not known yet.
-	-- Once both prices are known, continue only if at least one is affordable.
-	if bpCost == nil or shCost == nil then
-		return true
-	end
-
-	return coins >= bpCost or coins >= shCost
-end
-
-local function chooseCategoryToCheck(coins)
-	local bpCost = runtime.minBpCost
-	local shCost = runtime.minShCost
-
-	local bpAffordable = bpCost ~= nil and coins >= bpCost
-	local shAffordable = shCost ~= nil and coins >= shCost
-
-	-- If both are affordable, choose the cheaper one first.
-	if bpAffordable and shAffordable then
-		if bpCost < shCost then
-			return "Backpack"
-		elseif shCost < bpCost then
-			return "Shovel"
-		end
-		-- Equal prices: alternate categories.
-		return runtime.lastUpgradeCategory == "Shovel" and "Backpack" or "Shovel"
-	end
-
-	if bpAffordable then
-		return "Backpack"
-	end
-	if shAffordable then
-		return "Shovel"
-	end
-
-	-- If neither known upgrade is affordable, inspect an unknown category
-	-- before deciding that the player must wait for more coins.
-	if bpCost == nil and shCost == nil then
-		return runtime.lastUpgradeCategory == "Shovel" and "Backpack" or "Shovel"
-	elseif bpCost == nil then
-		return "Backpack"
-	elseif shCost == nil then
-		return "Shovel"
-	end
-
-	return nil
-end
-
-local function openCategoryAndScan(cat, coins, allowPurchase)
+local function openCategoryAndScan(category, coins, allowPurchase)
 	local categoryFrame = getCategoryFrame()
 	local shop = getUpgradeShopGui()
 
-	if not (shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible)) then
-		if not (categoryFrame and categoryFrame.Visible) then
-			setStatus("Category picker is not visible")
+	if not (shop and isVisibleGui(shop)) then
+		if not categoryFrame or not isVisibleGui(categoryFrame) then
+			setStatus("Category selector not found")
 			return false, nil, false
 		end
 
-		local categoryButton = findCategoryButton(cat, categoryFrame)
+		local categoryButton = findCategoryButton(category, categoryFrame)
+
 		if not categoryButton then
-			setStatus("Could not find " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " button")
+			setStatus(
+				"Cannot find " ..
+				(category == "Shovel" and "Tools" or "Backpacks") ..
+				" button"
+			)
 			return false, nil, false
 		end
 
-		setStatus("Opening " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " to read prices")
+		setStatus(
+			"Opening " ..
+			(category == "Shovel" and "Tools" or "Backpacks")
+		)
+
 		if not triggerGuiButton(categoryButton) then
-			setStatus("Could not activate category button")
+			setStatus("Could not activate category")
 			return false, nil, false
 		end
 
 		local opened = false
-		for _ = 1, 20 do
-			if not runtime.active or not runtime.autoUpgrade then break end
+
+		for _ = 1, 25 do
+			if not runtime.active or not runtime.autoUpgrade then
+				break
+			end
+
+			task.wait(0.15)
+
 			categoryFrame = getCategoryFrame()
 			shop = getUpgradeShopGui()
-			if shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible) then
+
+			if shop and isVisibleGui(shop)
+				and not (categoryFrame and isVisibleGui(categoryFrame)) then
 				opened = true
 				break
 			end
-			task.wait(0.15)
 		end
 
 		if not opened then
-			setStatus("The " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " price panel did not open")
+			setStatus("Shop panel did not open")
 			return false, nil, false
 		end
 	end
 
 	shop = getUpgradeShopGui()
-	local buyBtn = findBuyButton(shop)
-	if not (buyBtn and shop and shop.Visible) then
-		setStatus("Upgrade price panel or Buy control not found")
+	if not shop or not isVisibleGui(shop) then
 		return false, nil, false
 	end
 
-	setStatus((allowPurchase and "Checking selected " or "Reading all ") ..
-		(cat == "Shovel" and "Tools" or "Backpacks") .. " prices")
+	local buyButton = findBuyButton(shop)
 
-	local bought = false
-	local rightCost, leftCost = nil, nil
-	local rightComplete, leftComplete = false, false
-
-	bought, rightCost, rightComplete = scanAndPurchase(
-		shop, buyBtn, shop:FindFirstChild("Right", true), coins, allowPurchase
-	)
-
-	if not bought then
-		shop = getUpgradeShopGui()
-		buyBtn = findBuyButton(shop)
-		if shop and shop.Visible and buyBtn then
-			local leftButton = shop:FindFirstChild("Left", true)
-			if leftButton then
-				local leftBought
-				leftBought, leftCost, leftComplete = scanAndPurchase(
-					shop, buyBtn, leftButton, coins, allowPurchase
-				)
-				bought = bought or leftBought
-			end
-		end
+	if not buyButton then
+		setStatus("Buy button not found")
+		return false, nil, false
 	end
 
-	local lowest = rightCost
-	if leftCost and (not lowest or leftCost < lowest) then
-		lowest = leftCost
+	local bought, lowestCost, complete =
+		scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
+
+	if category == "Backpack" then
+		runtime.minBpCost = lowestCost
+	else
+		runtime.minShCost = lowestCost
 	end
 
-	local scanComplete = rightComplete or leftComplete
-	if cat == "Backpack" then
-		runtime.minBpCost = lowest
-	elseif cat == "Shovel" then
-		runtime.minShCost = lowest
-	end
-
-	return bought, lowest, scanComplete
+	return bought, lowestCost, complete
 end
 
-local function scanBothCategoriesAndPurchase(initialCoins)
-	local categories = { "Shovel", "Backpack" }
+local function scanBothCategoriesAndPurchase()
+	local categories = {"Shovel", "Backpack"}
+
 	if runtime.lastUpgradeCategory == "Shovel" then
-		categories = { "Backpack", "Shovel" }
+		categories = {"Backpack", "Shovel"}
 	end
 
-	local categoryCosts = {}
+	local costs = {}
 
+	-- First inspect both categories without purchasing or closing anything.
 	for index, category in ipairs(categories) do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, false, "Automation stopped"
 		end
 
-		local picker = getCategoryFrame()
 		local shop = getUpgradeShopGui()
-		if shop and shop.Visible and not (picker and picker.Visible) then
+		local picker = getCategoryFrame()
+
+		if shop and isVisibleGui(shop)
+			and not (picker and isVisibleGui(picker)) then
 			if not returnToCategoryPicker() then
 				return false, false, "Could not return to category selector"
 			end
 		end
 
-		local _, cost, complete = openCategoryAndScan(category, initialCoins, false)
+		local _, cost, complete = openCategoryAndScan(category, nil, false)
+
 		if not complete or not cost then
-			return false, false, "Could not read " .. (category == "Shovel" and "Tools" or "Backpacks") .. " prices"
+			return false, false,
+				"Could not read " ..
+				(category == "Shovel" and "Tools" or "Backpacks") ..
+				" prices"
 		end
 
-		categoryCosts[category] = cost
+		costs[category] = cost
 
 		if index < #categories then
 			if not returnToCategoryPicker() then
-				return false, false, "Could not switch to the second category"
+				return false, false, "Could not switch categories"
 			end
 		end
 	end
 
+	-- Both prices must be known before making a purchase decision.
+	local backpackCost = costs.Backpack
+	local shovelCost = costs.Shovel
+
+	if not backpackCost or not shovelCost then
+		return false, false, "One or both prices are missing"
+	end
+
+	-- Read the balance again after both price checks.
 	local currentCoins = getPlayerCoins()
+
 	if currentCoins == nil then
 		return false, false, "Could not read current coin balance"
 	end
 
-	local backpackCost = categoryCosts.Backpack
-	local shovelCost = categoryCosts.Shovel
 	local backpackAffordable = currentCoins >= backpackCost
 	local shovelAffordable = currentCoins >= shovelCost
 
-	setStatus("Checked both: Coins " .. tostring(currentCoins) ..
-		" | Backpack " .. tostring(backpackCost) ..
-		" | Shovel " .. tostring(shovelCost))
+	setStatus(
+		"Both checked | Coins: " .. tostring(currentCoins) ..
+		" | Backpack: " .. tostring(backpackCost) ..
+		" | Tools: " .. tostring(shovelCost)
+	)
 
 	if not backpackAffordable and not shovelAffordable then
 		return false, true, "Neither upgrade is affordable"
 	end
 
 	local selectedCategory
+
 	if backpackAffordable and shovelAffordable then
-		selectedCategory = backpackCost <= shovelCost and "Backpack" or "Shovel"
+		selectedCategory = backpackCost <= shovelCost
+			and "Backpack"
+			or "Shovel"
 	elseif backpackAffordable then
 		selectedCategory = "Backpack"
 	else
@@ -1082,125 +1361,188 @@ local function scanBothCategoriesAndPurchase(initialCoins)
 	end
 
 	if not returnToCategoryPicker() then
-		return false, false, "Could not return to category selector for purchase"
+		return false, false, "Could not return to selector for purchase"
 	end
 
-	local bought = openCategoryAndScan(selectedCategory, currentCoins, true)
+	-- Re-open the selected category and purchase only after both checks.
+	local bought = openCategoryAndScan(
+		selectedCategory,
+		currentCoins,
+		true
+	)
+
 	runtime.lastUpgradeCategory = selectedCategory
 
 	if bought then
 		return true, true, "Purchased " .. selectedCategory
 	end
-	return false, true, "Both checked; purchase did not confirm"
+
+	return false, true, "Both checked; purchase was not confirmed"
 end
 
+-- Main automation loop
+
 task.spawn(function()
-	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		local okTick, tickErr = pcall(function()
+	while runtime.active
+		and _G.SandHubRuntime == runtime
+		and screenGui.Parent do
+
+		local okTick, tickError = pcall(function()
 			local now = os.clock()
-			local char = player.Character
 			local root = getRootPart()
+
 			if not root then
-				setStatus("Waiting Character...")
+				setStatus("Waiting for character...")
 				return
 			end
 
-			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
+			-- AUTO SELL
+
+			if runtime.autoSell
+				and not runtime.busy
+				and now >= runtime.sellCooldownUntil then
+
 				if isBackpackFull() then
 					runtime.busy = true
-					local prevCF = root.CFrame
-					local sellCF, sellInst = findNearestWorkspaceHut("SellHut", root.Position)
-					if sellCF then
+
+					local previousCFrame = root.CFrame
+					local sellCFrame, sellInstance =
+						findNearestWorkspaceHut("SellHut", root.Position)
+
+					if sellCFrame then
 						setStatus("Selling")
-						moveToCFrame(sellCF, sellInst, true)
-						local waitStart = os.clock()
-						while runtime.active and isBackpackFull() and (os.clock() - waitStart) < 3 do
-							zeroCharacterVelocities(player.Character, getRootPart())
-							fireTouchOnce(sellInst)
+						moveToCFrame(sellCFrame, sellInstance, true)
+
+						local startTime = os.clock()
+
+						while runtime.active
+							and isBackpackFull()
+							and os.clock() - startTime < 3 do
+
+							zeroCharacterVelocities(
+								player.Character,
+								getRootPart()
+							)
+
+							fireTouchOnce(sellInstance)
 							task.wait(0.35)
 						end
+
 						setStatus("Returning")
-						moveToCFrame(prevCF, nil, false)
+						moveToCFrame(previousCFrame, nil, false)
+
 						runtime.sellCooldownUntil = os.clock() + 3
 					else
-						setStatus("SellHut Not Found")
+						setStatus("SellHut not found")
 						runtime.sellCooldownUntil = os.clock() + 2
 					end
+
 					runtime.busy = false
 				else
 					setStatus("Auto Sell: Ready")
 				end
 			end
 
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
+			-- AUTO UPGRADE
+
+			if runtime.autoUpgrade
+				and not runtime.busy
+				and now >= runtime.upgradeCooldownUntil then
+
 				local coins = getPlayerCoins()
+
 				if coins == nil then
-					setStatus("Cannot read coins - shop will not be closed")
+					setStatus("Cannot read coins - shop kept open")
 					runtime.upgradeCooldownUntil = os.clock() + 2
-				else
-					runtime.busy = true
-					local prevCF = root.CFrame
-					local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
-
-					if hutCF then
-						setStatus("Going to upgrade shop")
-						moveToCFrame(hutCF, hutInst, true)
-
-						local categoryFrame = getCategoryFrame()
-						local shop = getUpgradeShopGui()
-						if not ((shop and shop.Visible) or (categoryFrame and categoryFrame.Visible)) then
-							for _ = 1, 8 do
-								if not runtime.active or not runtime.autoUpgrade then break end
-								zeroCharacterVelocities(player.Character, getRootPart())
-								shop = getUpgradeShopGui()
-								categoryFrame = getCategoryFrame()
-								if (shop and shop.Visible) or (categoryFrame and categoryFrame.Visible) then
-									break
-								end
-								fireTouchOnce(hutInst)
-								task.wait(0.25)
-							end
-						end
-
-						shop = getUpgradeShopGui()
-						categoryFrame = getCategoryFrame()
-						if (shop and shop.Visible) or (categoryFrame and categoryFrame.Visible) then
-							local bought, bothChecked, result =
-								scanBothCategoriesAndPurchase(coins)
-
-							if bothChecked then
-								closeShopOnce()
-								task.wait(0.25)
-								closeShopOnce()
-								setStatus(result)
-								moveToCFrame(prevCF, nil, false)
-								runtime.upgradeCooldownUntil = bought
-									and (os.clock() + 1.5) or (os.clock() + 5)
-							else
-								setStatus(result .. " - keeping shop open")
-								runtime.upgradeCooldownUntil = os.clock() + 1
-							end
-						else
-							setStatus("Upgrade shop did not open")
-							runtime.upgradeCooldownUntil = os.clock() + 2
-						end
-					else
-						setStatus("UpgradeHut Not Found")
-						runtime.upgradeCooldownUntil = os.clock() + 2
-					end
-					runtime.busy = false
+					return
 				end
+
+				runtime.busy = true
+
+				local previousCFrame = root.CFrame
+				local hutCFrame, hutInstance =
+					findNearestWorkspaceHut("UpgradeHut", root.Position)
+
+				if not hutCFrame then
+					setStatus("UpgradeHut not found")
+					runtime.upgradeCooldownUntil = os.clock() + 2
+					runtime.busy = false
+					return
+				end
+
+				setStatus("Going to upgrade shop")
+				moveToCFrame(hutCFrame, hutInstance, true)
+
+				-- Wait for the category picker or shop to appear.
+				local shopOpened = false
+
+				for _ = 1, 20 do
+					if not runtime.active or not runtime.autoUpgrade then
+						break
+					end
+
+					local picker = getCategoryFrame()
+					local shop = getUpgradeShopGui()
+
+					if (picker and isVisibleGui(picker))
+						or (shop and isVisibleGui(shop)) then
+						shopOpened = true
+						break
+					end
+
+					zeroCharacterVelocities(
+						player.Character,
+						getRootPart()
+					)
+
+					fireTouchOnce(hutInstance)
+					task.wait(0.25)
+				end
+
+				if not shopOpened then
+					setStatus("Upgrade shop did not open")
+					runtime.upgradeCooldownUntil = os.clock() + 2
+					runtime.busy = false
+					return
+				end
+
+				local bought, bothChecked, result =
+					scanBothCategoriesAndPurchase()
+
+				if bothChecked then
+					-- Close only after both prices and the coin balance
+					-- were successfully read.
+					closeShopOnce()
+					task.wait(0.25)
+					closeShopOnce()
+
+					setStatus(result)
+					moveToCFrame(previousCFrame, nil, false)
+
+					runtime.upgradeCooldownUntil = bought
+						and (os.clock() + 1.5)
+						or (os.clock() + 5)
+				else
+					-- Do not close the shop if any check failed.
+					setStatus(result .. " - keeping shop open")
+					runtime.upgradeCooldownUntil = os.clock() + 1
+				end
+
+				runtime.busy = false
 			end
 
-			if not runtime.busy and not runtime.autoSell and not runtime.autoUpgrade then
+			if not runtime.busy
+				and not runtime.autoSell
+				and not runtime.autoUpgrade then
 				setStatus("Idle")
 			end
 		end)
 
 		if not okTick then
 			runtime.busy = false
-			setStatus("Error: " .. tostring(tickErr))
+			setStatus("Error: " .. tostring(tickError))
 		end
+
 		task.wait(0.25)
 	end
 end)
