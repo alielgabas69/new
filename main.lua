@@ -693,26 +693,60 @@ local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
 end
 
 local function closeShopOnce()
+	-- Search the live PlayerGui first. The old version only checked direct
+	-- children of Gui, so nested category windows could be missed.
+	local roots = { playerGui }
 	local g = getMainGui()
-	if not g then
-		return
-	end
-	for _, menuName in ipairs({ "UpgradeShop", "SelectUpgradeCategory" }) do
-		local menu = g:FindFirstChild(menuName)
-		if menu and menu:IsA("GuiObject") and menu.Visible then
-			for _, d in ipairs(menu:GetDescendants()) do
-				if d:IsA("GuiButton") and d.Visible then
-					local dn = string.lower(d.Name)
-					local dt = (d:IsA("TextButton") and string.lower(d.Text)) or ""
-					if string.find(dn, "back", 1, true) or string.find(dn, "close", 1, true) or dt == "x" then
-						triggerGuiButton(d)
-						task.wait(0.25)
-						break
-					end
+	if g and g ~= playerGui then table.insert(roots, g) end
+
+	local menuNames = { UpgradeShop = true, SelectUpgradeCategory = true }
+	local menus = {}
+	for _, root in ipairs(roots) do
+		if root then
+			if root:IsA("GuiObject") and menuNames[root.Name] then
+				table.insert(menus, root)
+			end
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("GuiObject") and menuNames[obj.Name] then
+					table.insert(menus, obj)
 				end
 			end
 		end
 	end
+
+	for _, menu in ipairs(menus) do
+		if menu.Parent and menu.Visible then
+			local closeButton = nil
+			for _, d in ipairs(menu:GetDescendants()) do
+				if d:IsA("GuiButton") and d.Visible then
+					local dn = string.lower(d.Name)
+					local dt = (d:IsA("TextButton") and string.lower((d.Text or ""):gsub("%s+", ""))) or ""
+					if string.find(dn, "back", 1, true)
+						or string.find(dn, "close", 1, true)
+						or dt == "x" or dt == "×" or dt == "✕" then
+						closeButton = d
+						break
+					end
+				end
+
+			if closeButton then
+				triggerGuiButton(closeButton)
+				task.wait(0.30)
+			end
+
+			-- Last-resort local UI cleanup: don't leave an overlay blocking
+			-- the player's screen if the game's close button wasn't detected.
+			if menu.Parent and menu.Visible then
+				menu.Visible = false
+			end
+		end
+	end
+
+	-- Report whether both known shop windows are actually hidden.
+	for _, menu in ipairs(menus) do
+		if menu.Parent and menu.Visible then return false end
+	end
+	return true
 end
 
 local function canAffordAnyKnownUpgrade(coins)
@@ -853,7 +887,11 @@ task.spawn(function()
 								end
 							end
 
+							-- Close the category and shop overlays before returning.
 							closeShopOnce()
+							task.wait(0.20)
+							closeShopOnce()
+							task.wait(0.15)
 							setStatus("Returning")
 							moveToCFrame(prevCF, nil, false)
 							runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 3.5)
