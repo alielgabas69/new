@@ -498,54 +498,62 @@ local function normalizeUiText(value)
 	return string.lower(tostring(value or ""):gsub("%s+", ""))
 end
 
-local function findCategoryButton(category)
-	local wanted
-	if category == "Shovel" then
-		wanted = { "tools", "tool", "shovel", "shovels" }
-	else
-		wanted = { "backpacks", "backpack" }
+local function findCategoryButton(category, categoryFrame)
+	if not categoryFrame or not categoryFrame.Visible then
+		return nil
 	end
 
-	local roots = { playerGui }
-	local g = getMainGui()
-	if g and g ~= playerGui then table.insert(roots, g) end
+	local wanted = category == "Shovel"
+		and { "tools", "tool", "shovel", "shovels" }
+		or { "backpacks", "backpack" }
 
-	for _, root in ipairs(roots) do
-		for _, obj in ipairs(root:GetDescendants()) do
-			if obj:IsA("GuiButton") and obj.Visible then
-				local candidates = { normalizeUiText(obj.Name) }
-				if obj:IsA("TextButton") then
-					table.insert(candidates, normalizeUiText(obj.Text))
+	local exactMatch, partialMatch = nil, nil
+	for _, obj in ipairs(categoryFrame:GetDescendants()) do
+		if obj:IsA("GuiButton") and obj.Visible then
+			local candidates = { normalizeUiText(obj.Name) }
+			if obj:IsA("TextButton") then
+				table.insert(candidates, normalizeUiText(obj.Text))
+			end
+			for _, child in ipairs(obj:GetDescendants()) do
+				if child:IsA("TextLabel") or child:IsA("TextButton") then
+					table.insert(candidates, normalizeUiText(child.Text))
 				end
-				for _, child in ipairs(obj:GetDescendants()) do
-					if child:IsA("TextLabel") or child:IsA("TextButton") then
-						table.insert(candidates, normalizeUiText(child.Text))
-					end
-				end
+			end
 
-				for _, candidate in ipairs(candidates) do
-					for _, needle in ipairs(wanted) do
-						if candidate == needle or string.find(candidate, needle, 1, true) then
-							return obj
-						end
+			for _, candidate in ipairs(candidates) do
+				for _, label in ipairs(wanted) do
+					if candidate == label then
+						exactMatch = exactMatch or obj
+					elseif candidate ~= "" and string.find(candidate, label, 1, true) then
+						partialMatch = partialMatch or obj
 					end
 				end
 			end
 		end
 	end
+	return exactMatch or partialMatch
+end
+
+local function findNamedGui(root, wantedName)
+	if not root then return nil end
+	local direct = root:FindFirstChild(wantedName)
+	if direct and direct:IsA("GuiObject") then
+		return direct
+	end
+	for _, obj in ipairs(root:GetDescendants()) do
+		if obj.Name == wantedName and obj:IsA("GuiObject") then
+			return obj
+		end
+	end
 	return nil
 end
 
+local function getCategoryFrame()
+	return findNamedGui(getMainGui(), "SelectUpgradeCategory")
+end
+
 local function getUpgradeShopGui()
-	local g = getMainGui()
-	if not g then
-		return nil
-	end
-	local direct = g:FindFirstChild("UpgradeShop")
-	if direct and direct:IsA("GuiObject") and direct.Visible then
-		return direct
-	end
-	return nil
+	return findNamedGui(getMainGui(), "UpgradeShop")
 end
 
 local function findBuyButton(shop)
@@ -701,112 +709,49 @@ local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
 end
 
 local function closeShopOnce()
-	-- The game uses more than one GUI name: the category picker is separate
-	-- from the actual Backpacks/Tools/Pets/Crates detail pages.
-	local roots = { playerGui }
 	local g = getMainGui()
-	if g and g ~= playerGui then table.insert(roots, g) end
+	if not g then return true end
 
-	local menus = {}
-	local seen = {}
-	local knownNames = {
-		UpgradeShop = true,
-		SelectUpgradeCategory = true,
-		Backpacks = true,
-		Backpack = true,
-		Tools = true,
-		Pets = true,
-		Crates = true,
-	}
+	-- Only touch the two known shop panels. Do not hide ancestors discovered
+	-- from arbitrary labels, since those can include unrelated category buttons.
+	local panels = {}
+	local upgradePanel = findNamedGui(g, "UpgradeShop")
+	local categoryPanel = findNamedGui(g, "SelectUpgradeCategory")
+	if upgradePanel then table.insert(panels, upgradePanel) end
+	if categoryPanel then table.insert(panels, categoryPanel) end
 
-	local function addMenu(obj)
-		if obj and obj:IsA("GuiObject") and obj.Visible and not seen[obj] then
-			seen[obj] = true
-			table.insert(menus, obj)
-		end
-	end
-
-	for _, root in ipairs(roots) do
-		if root then
-			if root:IsA("GuiObject") and knownNames[root.Name] then
-				addMenu(root)
-			end
-			for _, obj in ipairs(root:GetDescendants()) do
-				if obj:IsA("GuiObject") and knownNames[obj.Name] then
-					addMenu(obj)
-				end
-			end
-
-			-- In the recorded game UI the detail page title is a TextLabel,
-			-- while the containing panel has a separate pink X button.
-			for _, title in ipairs(root:GetDescendants()) do
-				if (title:IsA("TextLabel") or title:IsA("TextButton")) and title.Visible then
-					local t = string.lower((title.Text or ""):gsub("%s+", ""))
-					if t == "backpacks" or t == "backpack" or t == "tools"
-						or t == "pets" or t == "crates"
-						or t == "selectacategory" then
-						local ancestor = title.Parent
-						for _ = 1, 7 do
-							if not ancestor or ancestor == root then break end
-							if ancestor:IsA("GuiObject") then
-								local hasClose = false
-								for _, d in ipairs(ancestor:GetDescendants()) do
-									if d:IsA("GuiButton") and d.Visible then
-										local dn = string.lower(d.Name)
-										local dt = (d:IsA("TextButton") and string.lower((d.Text or ""):gsub("%s+", ""))) or ""
-										if string.find(dn, "close", 1, true) or dt == "x" or dt == "×" or dt == "✕" then
-											hasClose = true
-											break
-										end
-									end
-								end
-								if hasClose then
-									addMenu(ancestor)
-									break
-								end
-							end
-							ancestor = ancestor.Parent
-						end
-					end
-				end
-			end
-		end
-	end
-
-	for _, menu in ipairs(menus) do
-		if menu.Parent and menu.Visible then
+	for _, panel in ipairs(panels) do
+		if panel and panel.Parent and panel.Visible then
 			local closeButton = nil
-			local backButton = nil
-			for _, d in ipairs(menu:GetDescendants()) do
-				if d:IsA("GuiButton") and d.Visible then
-					local dn = string.lower(d.Name)
-					local dt = (d:IsA("TextButton") and string.lower((d.Text or ""):gsub("%s+", ""))) or ""
-					if dt == "x" or dt == "×" or dt == "✕" or string.find(dn, "close", 1, true) then
-						closeButton = d
+			for _, obj in ipairs(panel:GetDescendants()) do
+				if obj:IsA("GuiButton") and obj.Visible then
+					local nameText = string.lower(obj.Name)
+					local buttonText = obj:IsA("TextButton")
+						and normalizeUiText(obj.Text) or ""
+					if buttonText == "x" or buttonText == "×" or buttonText == "✕"
+						or string.find(nameText, "close", 1, true) then
+						closeButton = obj
 						break
-					elseif dt == "back" or string.find(dn, "back", 1, true) then
-						backButton = d
 					end
 				end
 			end
 
-			local button = closeButton or backButton
-			if button then
-				triggerGuiButton(button)
-				task.wait(0.25)
+			if closeButton then
+				triggerGuiButton(closeButton)
+				task.wait(0.3)
 			end
 
-			-- Only hide the identified shop/category panel, never the whole ScreenGui.
-			if menu.Parent and menu.Visible then
-				menu.Visible = false
+			-- If the game's close handler did not hide this known panel,
+			-- hide only that panel locally as a final UI cleanup.
+			if panel.Parent and panel.Visible then
+				panel.Visible = false
 			end
 		end
 	end
 
-	for _, menu in ipairs(menus) do
-		if menu.Parent and menu.Visible then return false end
-	end
-	return true
+	local shop = getUpgradeShopGui()
+	local category = getCategoryFrame()
+	return not (shop and shop.Visible) and not (category and category.Visible)
 end
 
 local function canAffordAnyKnownUpgrade(coins)
@@ -824,71 +769,36 @@ local function chooseCategoryToCheck(coins)
 	return nil
 end
 
-local function isCategoryPageVisible(category)
-	local aliases
-	if category == "Shovel" then
-		-- The detail page is titled "Tools" in this game.
-		aliases = { "tools", "tool", "shovel", "shovels" }
-	else
-		aliases = { "backpacks", "backpack" }
-	end
-
-	local roots = { playerGui }
-	local g = getMainGui()
-	if g and g ~= playerGui then table.insert(roots, g) end
-
-	-- The category-picker itself contains a TextLabel reading "Select A Category"
-	-- and buttons whose child labels say "Tools"/"Backpacks". Do not mistake
-	-- those button labels for the detail-page heading.
-	local pickerVisible = false
-	for _, root in ipairs(roots) do
-		for _, obj in ipairs(root:GetDescendants()) do
-			if obj:IsA("TextLabel") and obj.Visible
-				and normalizeUiText(obj.Text) == "selectacategory" then
-				pickerVisible = true
-				break
-			end
-		end
-		if pickerVisible then break end
-	end
-	if pickerVisible then
-		return false
-	end
-
-	for _, root in ipairs(roots) do
-		for _, obj in ipairs(root:GetDescendants()) do
-			if obj:IsA("TextLabel") and obj.Visible then
-				-- Ignore labels inside buttons: the small quick-category buttons
-				-- remain visible while another page is open.
-				if not obj:FindFirstAncestorWhichIsA("GuiButton") then
-					local t = normalizeUiText(obj.Text)
-					for _, alias in ipairs(aliases) do
-						if t == alias then
-							return true
-						end
-					end
-				end
-			end
-		end
-	end
-	return false
-end
-
 local function openAndScanCategory(cat, coins)
-	if not isCategoryPageVisible(cat) then
-		local catBtn = findCategoryButton(cat)
-		if not catBtn then
+	local categoryFrame = getCategoryFrame()
+	local shop = getUpgradeShopGui()
+
+	if not (shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible)) then
+		if not (categoryFrame and categoryFrame.Visible) then
+			setStatus("Category picker not visible")
+			return false
+		end
+
+		local categoryButton = findCategoryButton(cat, categoryFrame)
+		if not categoryButton then
 			setStatus("Could not find " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " button")
 			return false
 		end
 
 		setStatus("Selecting " .. (cat == "Shovel" and "Tools" or "Backpacks"))
-		triggerGuiButton(catBtn)
+		if not triggerGuiButton(categoryButton) then
+			setStatus("Could not activate category button")
+			return false
+		end
 
+		-- Wait for the actual panel transition, not a matching label elsewhere
+		-- in PlayerGui. Give the game up to 3 seconds to update its UI.
 		local opened = false
 		for _ = 1, 20 do
 			if not runtime.active or not runtime.autoUpgrade then break end
-			if isCategoryPageVisible(cat) then
+			categoryFrame = getCategoryFrame()
+			shop = getUpgradeShopGui()
+			if shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible) then
 				opened = true
 				break
 			end
@@ -896,28 +806,32 @@ local function openAndScanCategory(cat, coins)
 		end
 
 		if not opened then
-			-- One retry only. Never scan the default page if the requested
-			-- category did not open.
-			local retryBtn = findCategoryButton(cat)
-			if retryBtn then
-				triggerGuiButton(retryBtn)
-				for _ = 1, 12 do
-					if isCategoryPageVisible(cat) then
-						opened = true
-						break
+			-- One retry, still scoped to the category picker only.
+			categoryFrame = getCategoryFrame()
+			if categoryFrame and categoryFrame.Visible then
+				local retryButton = findCategoryButton(cat, categoryFrame)
+				if retryButton then
+					triggerGuiButton(retryButton)
+					for _ = 1, 12 do
+						categoryFrame = getCategoryFrame()
+						shop = getUpgradeShopGui()
+						if shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible) then
+							opened = true
+							break
+						end
+						task.wait(0.15)
 					end
-					task.wait(0.15)
 				end
 			end
 		end
 
 		if not opened then
-			setStatus("Tools page did not open; stopping this visit")
+			setStatus("Category selection did not open the upgrade panel")
 			return false
 		end
 	end
 
-	local shop = getUpgradeShopGui()
+	shop = getUpgradeShopGui()
 	local buyBtn = findBuyButton(shop)
 	local bought, lowRight, lowLeft = false, nil, nil
 	if buyBtn and shop and shop.Visible then
@@ -926,6 +840,7 @@ local function openAndScanCategory(cat, coins)
 		if not bought then
 			bought, lowLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left", true), coins)
 		end
+
 		local lowest = lowRight
 		if lowLeft and (not lowest or lowLeft < lowest) then
 			lowest = lowLeft
@@ -936,7 +851,7 @@ local function openAndScanCategory(cat, coins)
 			if bought then runtime.minShCost = nil else runtime.minShCost = lowest end
 		end
 	else
-		setStatus("Upgrade item panel not found")
+		setStatus("Upgrade item panel or Buy button not found")
 	end
 	return bought
 end
@@ -998,8 +913,7 @@ task.spawn(function()
 							setStatus("Going Hut -> " .. cat)
 							moveToCFrame(hutCF, hutInst, true)
 
-							local g = getMainGui()
-							local catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
+							local catFrame = getCategoryFrame()
 							local shop = getUpgradeShopGui()
 
 							if not (shop and shop.Visible) and not (catFrame and catFrame.Visible) then
@@ -1009,7 +923,7 @@ task.spawn(function()
 									end
 									zeroCharacterVelocities(player.Character, getRootPart())
 									shop = getUpgradeShopGui()
-									catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
+									catFrame = getCategoryFrame()
 									if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
 										break
 									end
