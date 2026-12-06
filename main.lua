@@ -67,6 +67,7 @@ local runtime = {
 	upgradeCooldownUntil = 0,
 	minBpCost = nil,
 	minShCost = nil,
+	lastUpgradeCategory = nil,
 }
 _G.SandHubRuntime = runtime
 
@@ -183,6 +184,7 @@ local function createToggle(labelText, yPos, stateKey)
 			if runtime.autoUpgrade then
 				runtime.minBpCost = nil
 				runtime.minShCost = nil
+				runtime.lastUpgradeCategory = nil
 			end
 		end
 
@@ -755,17 +757,57 @@ local function closeShopOnce()
 end
 
 local function canAffordAnyKnownUpgrade(coins)
-	if not coins or coins <= 0 then return false end
-	-- This configuration only upgrades shovels. If the cheapest known shovel
-	-- is unaffordable, wait for more coins instead of opening Backpacks.
-	return not runtime.minShCost or coins >= runtime.minShCost
+	if not coins or coins <= 0 then
+		return false
+	end
+
+	local bpCost = runtime.minBpCost
+	local shCost = runtime.minShCost
+
+	-- Discover any category whose cheapest upgrade price is not known yet.
+	-- Once both prices are known, continue only if at least one is affordable.
+	if bpCost == nil or shCost == nil then
+		return true
+	end
+
+	return coins >= bpCost or coins >= shCost
 end
 
 local function chooseCategoryToCheck(coins)
-	local sh = runtime.minShCost
-	if not sh or coins >= sh then
+	local bpCost = runtime.minBpCost
+	local shCost = runtime.minShCost
+
+	local bpAffordable = bpCost ~= nil and coins >= bpCost
+	local shAffordable = shCost ~= nil and coins >= shCost
+
+	-- If both are affordable, choose the cheaper one first.
+	if bpAffordable and shAffordable then
+		if bpCost < shCost then
+			return "Backpack"
+		elseif shCost < bpCost then
+			return "Shovel"
+		end
+		-- Equal prices: alternate categories.
+		return runtime.lastUpgradeCategory == "Shovel" and "Backpack" or "Shovel"
+	end
+
+	if bpAffordable then
+		return "Backpack"
+	end
+	if shAffordable then
 		return "Shovel"
 	end
+
+	-- If neither known upgrade is affordable, inspect an unknown category
+	-- before deciding that the player must wait for more coins.
+	if bpCost == nil and shCost == nil then
+		return runtime.lastUpgradeCategory == "Shovel" and "Backpack" or "Shovel"
+	elseif bpCost == nil then
+		return "Backpack"
+	elseif shCost == nil then
+		return "Shovel"
+	end
+
 	return nil
 end
 
@@ -937,6 +979,7 @@ task.spawn(function()
 								-- Scan only the category selected for this visit.
 								-- Do not bounce between Backpack and Shovel menus.
 								bought = openAndScanCategory(cat, coins)
+								runtime.lastUpgradeCategory = cat
 							end
 
 							-- Close the category and shop overlays before returning.
