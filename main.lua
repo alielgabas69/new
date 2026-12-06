@@ -25,7 +25,7 @@ frame.BorderSizePixel = 0
 frame.Parent = screenGui
 
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(1, -20, 0, 36)
+toggleBtn.Size = UDim2.new(1, -52, 0, 36)
 toggleBtn.Position = UDim2.fromOffset(10, 10)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 85)
 toggleBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -33,6 +33,16 @@ toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 14
 toggleBtn.Text = "Auto Sell: OFF"
 toggleBtn.Parent = frame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(32, 36)
+closeBtn.Position = UDim2.new(1, -42, 0, 10)
+closeBtn.BackgroundColor3 = Color3.fromRGB(165, 50, 50)
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Text = "X"
+closeBtn.Parent = frame
 
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 28)
@@ -45,9 +55,14 @@ statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Text = "Status: Idle"
 statusLabel.Parent = frame
 
-local function getRoot()
+local function getCharacterParts()
 	local char = player.Character
-	return char and char:FindFirstChild("HumanoidRootPart")
+	if not char then
+		return nil, nil
+	end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	return root, humanoid
 end
 
 local function getSellCFrame()
@@ -62,11 +77,16 @@ local function getSellCFrame()
 	end
 
 	if shopBase then
+		local baseCF
+		local topOffset = 4.5
 		if shopBase:IsA("BasePart") then
-			return shopBase.CFrame + Vector3.new(0, 3, 0)
+			baseCF = shopBase.CFrame
+			topOffset = (shopBase.Size.Y * 0.5) + 3.5
 		elseif shopBase:IsA("Model") then
-			local pivot = shopBase:GetPivot()
-			return pivot + Vector3.new(0, 3, 0)
+			baseCF = shopBase:GetPivot()
+		end
+		if baseCF then
+			return baseCF + Vector3.new(0, topOffset, 0)
 		end
 	end
 
@@ -80,11 +100,27 @@ local function isBackpackFull()
 	return fullPopup and fullPopup:IsA("GuiObject") and fullPopup.Visible or false
 end
 
-local function teleportTo(cf)
-	local root = getRoot()
-	if root and cf then
-		root.CFrame = cf
+local function safeTeleport(cf)
+	local root, humanoid = getCharacterParts()
+	if not root or not cf then
+		return
 	end
+
+	if humanoid then
+		humanoid.Sit = false
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+
+	root.Anchored = true
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = cf + Vector3.new(0, 1.5, 0)
+
+	task.wait(0.12)
+
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Anchored = false
 end
 
 toggleBtn.MouseButton1Click:Connect(function()
@@ -92,46 +128,60 @@ toggleBtn.MouseButton1Click:Connect(function()
 	wasFull = false
 	savedReturnCFrame = nil
 
+	local root = getCharacterParts()
+	if root and root.Anchored then
+		root.Anchored = false
+	end
+
 	toggleBtn.Text = autoSellEnabled and "Auto Sell: ON" or "Auto Sell: OFF"
 	toggleBtn.BackgroundColor3 = autoSellEnabled and Color3.fromRGB(185, 65, 65) or Color3.fromRGB(45, 140, 85)
 	statusLabel.Text = autoSellEnabled and "Status: Collecting Sand" or "Status: Idle"
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	autoSellEnabled = false
+	wasFull = false
+	savedReturnCFrame = nil
+
+	local root = getCharacterParts()
+	if root and root.Anchored then
+		root.Anchored = false
+	end
+
+	screenGui:Destroy()
 end)
 
 task.spawn(function()
 	while screenGui.Parent do
 		if autoSellEnabled then
 			local fullNow = isBackpackFull()
-			local root = getRoot()
+			local root = getCharacterParts()
 
-			-- Just became full: save current spot and go to ShopBase
+			-- Backpack just became full: save spot once and teleport to ShopBase once
 			if fullNow and not wasFull and root then
-				savedReturnCFrame = root.CFrame
+				savedReturnCFrame = root.CFrame + Vector3.new(0, 2, 0)
 				wasFull = true
 				local sellCF = getSellCFrame()
 				if sellCF then
 					statusLabel.Text = "Status: Selling at ShopBase"
-					teleportTo(sellCF)
+					safeTeleport(sellCF)
 				else
 					statusLabel.Text = "Status: ShopBase not found"
 				end
 
-			-- Stay at ShopBase while still full
+			-- Still full: let the game finish selling without spamming CFrame
 			elseif fullNow and wasFull then
-				local sellCF = getSellCFrame()
-				if sellCF then
-					statusLabel.Text = "Status: Selling..."
-					teleportTo(sellCF)
-				end
+				statusLabel.Text = "Status: Selling..."
 
-			-- Just finished selling: return to saved spot
+			-- Finished selling: teleport back once to saved spot
 			elseif not fullNow and wasFull then
 				wasFull = false
 				if savedReturnCFrame then
 					statusLabel.Text = "Status: Returning to Spot"
-					teleportTo(savedReturnCFrame)
+					safeTeleport(savedReturnCFrame)
 					savedReturnCFrame = nil
 				end
-				task.wait(0.5)
+				task.wait(0.4)
 				statusLabel.Text = "Status: Collecting Sand"
 			else
 				statusLabel.Text = "Status: Collecting Sand"
