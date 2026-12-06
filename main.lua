@@ -302,8 +302,13 @@ local function getPlayerCoins()
 	local ls = player:FindFirstChild("leaderstats")
 	if ls then
 		for _, stat in ipairs(ls:GetChildren()) do
-			if stat:IsA("ValueBase") and tonumber(stat.Value) then
-				return tonumber(stat.Value)
+			local statName = string.lower(stat.Name)
+			if stat:IsA("ValueBase")
+				and (string.find(statName, "coin", 1, true)
+					or string.find(statName, "cash", 1, true)
+					or string.find(statName, "money", 1, true)) then
+				local value = tonumber(stat.Value)
+				if value then return value end
 			end
 		end
 	end
@@ -673,23 +678,32 @@ local function clickVisibleConfirmation()
 	return false
 end
 
-local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
+local function scanAndPurchase(shop, buyBtn, dirBtn, coins, allowPurchase)
 	local lowestCost = nil
+
 	local function checkCurrent()
-		-- Always read the live balance; the value captured before teleporting
-		-- may be stale by the time the shop UI finishes loading.
 		local currentCoins = getPlayerCoins()
-		if not currentCoins then currentCoins = coins end
+		-- During a price-only scan, the coin value is not used to purchase.
+		-- During the purchase pass, require a fresh live balance.
+		if not allowPurchase then
+			currentCoins = currentCoins or coins
+		end
 
 		local cost = getItemCost(buyBtn, shop)
 		if cost and cost > 0 then
-			if not lowestCost or cost < lowestCost then lowestCost = cost end
+			if not lowestCost or cost < lowestCost then
+				lowestCost = cost
+			end
 			setStatus("Checking price: " .. tostring(cost) .. " coins")
-			if currentCoins and currentCoins >= cost and buyBtn and buyBtn.Visible then
+
+			if allowPurchase and currentCoins ~= nil
+				and currentCoins >= cost and buyBtn and buyBtn.Visible then
 				local label = (buyBtn:IsA("TextButton") and string.lower(buyBtn.Text)) or ""
-				if string.find(label, "equipped", 1, true) or string.find(label, "equip", 1, true) then
+				if string.find(label, "equipped", 1, true)
+					or string.find(label, "equip", 1, true) then
 					return false
 				end
+
 				setStatus("Affordable upgrade found (" .. tostring(cost) .. ")")
 				triggerGuiButton(buyBtn)
 				task.wait(0.35)
@@ -701,53 +715,119 @@ local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
 		return false
 	end
 
-	-- Allow the detail panel and its price labels time to populate before
-	-- deciding that no upgrade is affordable.
+	-- Read the currently selected item before navigating.
 	for _ = 1, 20 do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, lowestCost, false
 		end
-		if checkCurrent() then return true, lowestCost, true end
-		if lowestCost then break end
+		if checkCurrent() then
+			return true, lowestCost, true
+		end
+		if lowestCost then
+			break
+		end
 		task.wait(0.15)
 	end
 
+	-- If this category has no navigation control, the displayed item is the
+	-- complete list available to this panel.
 	if not dirBtn then
-		-- A price was read, so affordability was genuinely checked.
 		return false, lowestCost, lowestCost ~= nil
 	end
 
-	for _ = 1, 30 do
+	-- Track previously-seen UI states. A repeated state means the item carousel
+	-- has looped, so every distinct state encountered has been inspected.
+	local initialState = snapshotShopState(shop, buyBtn)
+	local seenStates = { [initialState] = true }
+	local navigationComplete = false
+
+	for _ = 1, 40 do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, lowestCost, false
 		end
-		local prevSnap = snapshotShopState(shop, buyBtn)
-		triggerGuiButton(dirBtn)
-		task.wait(0.55)
 
-		-- Wait briefly for the newly selected item price to render.
-		local foundPrice = false
-		for _ = 1, 10 do
-			local freshBuyBtn = findBuyButton(shop)
-			if freshBuyBtn then buyBtn = freshBuyBtn end
-			local cost = getItemCost(buyBtn, shop)
-			if cost and cost > 0 then
-				foundPrice = true
+		local previousState = snapshotShopState(shop, buyBtn)
+		if not triggerGuiButton(dirBtn) then
+			navigationComplete = true
+			break
+		end
+
+		task.wait(0.45)
+
+		-- Wait for the newly selected item's price text to finish updating.
+		local freshBuyBtn = findBuyButton(shop)
+		local newCost = freshBuyBtn and getItemCost(freshBuyBtn, shop)
+		for _ = 1, 12 do
+			if freshBuyBtn then
+				buyBtn = freshBuyBtn
+			end
+			newCost = getItemCost(buyBtn, shop)
+			if newCost and newCost > 0 then
 				break
 			end
 			task.wait(0.1)
+			freshBuyBtn = findBuyButton(shop)
 		end
 
-		local newSnap = snapshotShopState(shop, buyBtn)
-		if newSnap == prevSnap then break end
-		if checkCurrent() then return true, lowestCost, true end
-		if foundPrice then
-			-- Price is known for this item; keep scanning the remaining items.
+		local currentState = snapshotShopState(shop, buyBtn)
+		if currentState == previousState then
+			navigationComplete = true
+			break
+		end
+
+		if seenStates[currentState] then
+			navigationComplete = true
+			break
+		end
+		seenStates[currentState] = true
+
+		if checkCurrent() then
+			return true, lowestCost, true
 		end
 	end
 
-	-- Only report a completed check when at least one real price was read.
-	return false, lowestCost, lowestCost ~= nil
+	return false, lowestCost, navigationComplete and lowestCost ~= nil
+end
+
+local function returnToCategoryPicker()
+	local categoryFrame = getCategoryFrame()
+	if categoryFrame and categoryFrame.Visible then
+		return true
+	end
+
+	local shop = getUpgradeShopGui()
+	if not shop or not shop.Visible then
+		return false
+	end
+
+	local backButton = nil
+	for _, obj in ipairs(shop:GetDescendants()) do
+		if obj:IsA("GuiButton") and obj.Visible then
+			local nameText = string.lower(obj.Name)
+			local buttonText = obj:IsA("TextButton") and normalizeUiText(obj.Text) or ""
+			if buttonText == "back" or string.find(nameText, "back", 1, true) then
+				backButton = obj
+				break
+			elseif buttonText == "x" or buttonText == "×" or buttonText == "✕"
+				or string.find(nameText, "close", 1, true) then
+				backButton = backButton or obj
+			end
+		end
+	end
+
+	if not backButton then
+		return false
+	end
+
+	triggerGuiButton(backButton)
+	for _ = 1, 20 do
+		task.wait(0.15)
+		categoryFrame = getCategoryFrame()
+		if categoryFrame and categoryFrame.Visible then
+			return true
+		end
+	end
+	return false
 end
 
 local function closeShopOnce()
@@ -851,30 +931,28 @@ local function chooseCategoryToCheck(coins)
 	return nil
 end
 
-local function openAndScanCategory(cat, coins)
+local function openCategoryAndScan(cat, coins, allowPurchase)
 	local categoryFrame = getCategoryFrame()
 	local shop = getUpgradeShopGui()
 
 	if not (shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible)) then
 		if not (categoryFrame and categoryFrame.Visible) then
-			setStatus("Category picker not visible")
-			return false
+			setStatus("Category picker is not visible")
+			return false, nil, false
 		end
 
 		local categoryButton = findCategoryButton(cat, categoryFrame)
 		if not categoryButton then
 			setStatus("Could not find " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " button")
-			return false
+			return false, nil, false
 		end
 
-		setStatus("Selecting " .. (cat == "Shovel" and "Tools" or "Backpacks"))
+		setStatus("Opening " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " to read prices")
 		if not triggerGuiButton(categoryButton) then
 			setStatus("Could not activate category button")
-			return false
+			return false, nil, false
 		end
 
-		-- Wait for the actual panel transition, not a matching label elsewhere
-		-- in PlayerGui. Give the game up to 3 seconds to update its UI.
 		local opened = false
 		for _ = 1, 20 do
 			if not runtime.active or not runtime.autoUpgrade then break end
@@ -888,59 +966,132 @@ local function openAndScanCategory(cat, coins)
 		end
 
 		if not opened then
-			-- One retry, still scoped to the category picker only.
-			categoryFrame = getCategoryFrame()
-			if categoryFrame and categoryFrame.Visible then
-				local retryButton = findCategoryButton(cat, categoryFrame)
-				if retryButton then
-					triggerGuiButton(retryButton)
-					for _ = 1, 12 do
-						categoryFrame = getCategoryFrame()
-						shop = getUpgradeShopGui()
-						if shop and shop.Visible and (not categoryFrame or not categoryFrame.Visible) then
-							opened = true
-							break
-						end
-						task.wait(0.15)
-					end
-				end
-			end
-		end
-
-		if not opened then
-			setStatus("Category selection did not open the upgrade panel")
-			return false
+			setStatus("The " .. (cat == "Shovel" and "Tools" or "Backpacks") .. " price panel did not open")
+			return false, nil, false
 		end
 	end
 
 	shop = getUpgradeShopGui()
 	local buyBtn = findBuyButton(shop)
-	local bought, lowRight, lowLeft = false, nil, nil
-	local scanComplete = false
-	if buyBtn and shop and shop.Visible then
-		setStatus("Checking " .. (cat == "Shovel" and "Tools" or cat) .. " prices")
-		local completeRight
-		bought, lowRight, completeRight = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Right", true), coins)
-		scanComplete = completeRight == true
-		if not bought then
-			local completeLeft
-			bought, lowLeft, completeLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left", true), coins)
-			scanComplete = scanComplete or completeLeft == true
+	if not (buyBtn and shop and shop.Visible) then
+		setStatus("Upgrade price panel or Buy control not found")
+		return false, nil, false
+	end
+
+	setStatus((allowPurchase and "Checking selected " or "Reading all ") ..
+		(cat == "Shovel" and "Tools" or "Backpacks") .. " prices")
+
+	local bought = false
+	local rightCost, leftCost = nil, nil
+	local rightComplete, leftComplete = false, false
+
+	bought, rightCost, rightComplete = scanAndPurchase(
+		shop, buyBtn, shop:FindFirstChild("Right", true), coins, allowPurchase
+	)
+
+	if not bought then
+		shop = getUpgradeShopGui()
+		buyBtn = findBuyButton(shop)
+		if shop and shop.Visible and buyBtn then
+			local leftButton = shop:FindFirstChild("Left", true)
+			if leftButton then
+				local leftBought
+				leftBought, leftCost, leftComplete = scanAndPurchase(
+					shop, buyBtn, leftButton, coins, allowPurchase
+				)
+				bought = bought or leftBought
+			end
+		end
+	end
+
+	local lowest = rightCost
+	if leftCost and (not lowest or leftCost < lowest) then
+		lowest = leftCost
+	end
+
+	local scanComplete = rightComplete or leftComplete
+	if cat == "Backpack" then
+		runtime.minBpCost = lowest
+	elseif cat == "Shovel" then
+		runtime.minShCost = lowest
+	end
+
+	return bought, lowest, scanComplete
+end
+
+local function scanBothCategoriesAndPurchase(initialCoins)
+	local categories = { "Shovel", "Backpack" }
+	if runtime.lastUpgradeCategory == "Shovel" then
+		categories = { "Backpack", "Shovel" }
+	end
+
+	local categoryCosts = {}
+
+	for index, category in ipairs(categories) do
+		if not runtime.active or not runtime.autoUpgrade then
+			return false, false, "Automation stopped"
 		end
 
-		local lowest = lowRight
-		if lowLeft and (not lowest or lowLeft < lowest) then
-			lowest = lowLeft
+		local picker = getCategoryFrame()
+		local shop = getUpgradeShopGui()
+		if shop and shop.Visible and not (picker and picker.Visible) then
+			if not returnToCategoryPicker() then
+				return false, false, "Could not return to category selector"
+			end
 		end
-		if cat == "Backpack" then
-			if bought then runtime.minBpCost = nil else runtime.minBpCost = lowest end
-		elseif cat == "Shovel" then
-			if bought then runtime.minShCost = nil else runtime.minShCost = lowest end
+
+		local _, cost, complete = openCategoryAndScan(category, initialCoins, false)
+		if not complete or not cost then
+			return false, false, "Could not read " .. (category == "Shovel" and "Tools" or "Backpacks") .. " prices"
 		end
-	else
-		setStatus("Upgrade item panel or Buy button not found")
+
+		categoryCosts[category] = cost
+
+		if index < #categories then
+			if not returnToCategoryPicker() then
+				return false, false, "Could not switch to the second category"
+			end
+		end
 	end
-	return bought, scanComplete
+
+	local currentCoins = getPlayerCoins()
+	if currentCoins == nil then
+		return false, false, "Could not read current coin balance"
+	end
+
+	local backpackCost = categoryCosts.Backpack
+	local shovelCost = categoryCosts.Shovel
+	local backpackAffordable = currentCoins >= backpackCost
+	local shovelAffordable = currentCoins >= shovelCost
+
+	setStatus("Checked both: Coins " .. tostring(currentCoins) ..
+		" | Backpack " .. tostring(backpackCost) ..
+		" | Shovel " .. tostring(shovelCost))
+
+	if not backpackAffordable and not shovelAffordable then
+		return false, true, "Neither upgrade is affordable"
+	end
+
+	local selectedCategory
+	if backpackAffordable and shovelAffordable then
+		selectedCategory = backpackCost <= shovelCost and "Backpack" or "Shovel"
+	elseif backpackAffordable then
+		selectedCategory = "Backpack"
+	else
+		selectedCategory = "Shovel"
+	end
+
+	if not returnToCategoryPicker() then
+		return false, false, "Could not return to category selector for purchase"
+	end
+
+	local bought = openCategoryAndScan(selectedCategory, currentCoins, true)
+	runtime.lastUpgradeCategory = selectedCategory
+
+	if bought then
+		return true, true, "Purchased " .. selectedCategory
+	end
+	return false, true, "Both checked; purchase did not confirm"
 end
 
 task.spawn(function()
@@ -983,70 +1134,61 @@ task.spawn(function()
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				local coins = getPlayerCoins()
-				if not coins or coins <= 0 or not canAffordAnyKnownUpgrade(coins) then
-					setStatus("Not Enough Coins")
-					runtime.upgradeCooldownUntil = os.clock() + 1.5
+				if coins == nil then
+					setStatus("Cannot read coins - shop will not be closed")
+					runtime.upgradeCooldownUntil = os.clock() + 2
 				else
-					local cat = chooseCategoryToCheck(coins)
-					if not cat then
-						setStatus("Not Enough Coins")
-						runtime.upgradeCooldownUntil = os.clock() + 1.5
-					else
-						runtime.busy = true
-						local prevCF = root.CFrame
-						local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
+					runtime.busy = true
+					local prevCF = root.CFrame
+					local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
 
-						if hutCF then
-							setStatus("Going Hut -> " .. cat)
-							moveToCFrame(hutCF, hutInst, true)
+					if hutCF then
+						setStatus("Going to upgrade shop")
+						moveToCFrame(hutCF, hutInst, true)
 
-							local catFrame = getCategoryFrame()
-							local shop = getUpgradeShopGui()
-
-							if not (shop and shop.Visible) and not (catFrame and catFrame.Visible) then
-								for _ = 1, 5 do
-									if not runtime.active or not runtime.autoUpgrade then
-										break
-									end
-									zeroCharacterVelocities(player.Character, getRootPart())
-									shop = getUpgradeShopGui()
-									catFrame = getCategoryFrame()
-									if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
-										break
-									end
-									fireTouchOnce(hutInst)
-									task.wait(0.25)
+						local categoryFrame = getCategoryFrame()
+						local shop = getUpgradeShopGui()
+						if not ((shop and shop.Visible) or (categoryFrame and categoryFrame.Visible)) then
+							for _ = 1, 8 do
+								if not runtime.active or not runtime.autoUpgrade then break end
+								zeroCharacterVelocities(player.Character, getRootPart())
+								shop = getUpgradeShopGui()
+								categoryFrame = getCategoryFrame()
+								if (shop and shop.Visible) or (categoryFrame and categoryFrame.Visible) then
+									break
 								end
+								fireTouchOnce(hutInst)
+								task.wait(0.25)
 							end
+						end
 
-							local bought, scanComplete = false, false
-							if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
-								-- Keep the shop open until a real item price has loaded
-								-- and the current coin balance has been checked.
-								bought, scanComplete = openAndScanCategory(cat, coins)
-								runtime.lastUpgradeCategory = cat
-							end
+						shop = getUpgradeShopGui()
+						categoryFrame = getCategoryFrame()
+						if (shop and shop.Visible) or (categoryFrame and categoryFrame.Visible) then
+							local bought, bothChecked, result =
+								scanBothCategoriesAndPurchase(coins)
 
-							if scanComplete then
-								-- Only close after the affordability scan has completed.
+							if bothChecked then
 								closeShopOnce()
 								task.wait(0.25)
 								closeShopOnce()
-								setStatus(bought and "Upgrade Purchased" or "Checked - No Affordable Upgrade")
+								setStatus(result)
 								moveToCFrame(prevCF, nil, false)
-								runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 5)
+								runtime.upgradeCooldownUntil = bought
+									and (os.clock() + 1.5) or (os.clock() + 5)
 							else
-								-- Do not dismiss the menu or teleport away while the
-								-- price is still missing/loading. Retry the same visit.
-								setStatus("Waiting for item prices - keeping shop open")
+								setStatus(result .. " - keeping shop open")
 								runtime.upgradeCooldownUntil = os.clock() + 1
 							end
 						else
-							setStatus("UpgradeHut Not Found")
+							setStatus("Upgrade shop did not open")
 							runtime.upgradeCooldownUntil = os.clock() + 2
 						end
-						runtime.busy = false
+					else
+						setStatus("UpgradeHut Not Found")
+						runtime.upgradeCooldownUntil = os.clock() + 2
 					end
+					runtime.busy = false
 				end
 			end
 
