@@ -2,13 +2,36 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
-local existing = playerGui:FindFirstChild("SandHubUI")
-if existing then
-	existing:Destroy()
+local function getUiParent()
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			return hui
+		end
+	end
+	local okCore = pcall(function()
+		return CoreGui.Name
+	end)
+	if okCore then
+		return CoreGui
+	end
+	return playerGui
+end
+
+local uiParent = getUiParent()
+
+for _, parent in ipairs({ uiParent, playerGui, CoreGui }) do
+	pcall(function()
+		local old = parent:FindFirstChild("SandHubUI")
+		if old then
+			old:Destroy()
+		end
+	end)
 end
 
 local state = {
@@ -23,14 +46,13 @@ local state = {
 local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
 local SELL_INDICES = { 26, 161, 146, 119, 190, 187, 240, 87, 135, 50, 169, 132, 53 }
 
--- Build UI first so it always appears
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI"
 screenGui.ResetOnSpawn = false
-screenGui.DisplayOrder = 999
+screenGui.DisplayOrder = 999999
 screenGui.IgnoreGuiInset = true
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-screenGui.Parent = playerGui
+screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = "MainFrame"
