@@ -337,19 +337,14 @@ end
 
 local function fireSingleButton(btn)
 	if not btn or not btn:IsA("GuiButton") then
-		return
+		return false
 	end
-	pcall(function()
+	-- Activate once. The previous code called Activate and also fired several
+	-- signals, which could run the same category action multiple times.
+	local ok = pcall(function()
 		btn:Activate()
 	end)
-	for _, sigName in ipairs({ "MouseButton1Down", "MouseButton1Click", "Activated", "MouseButton1Up" }) do
-		local okSig, sig = pcall(function()
-			return btn[sigName]
-		end)
-		if okSig and sig then
-			safeFireSignal(sig)
-		end
-	end
+	return ok
 end
 
 local function triggerGuiButton(obj)
@@ -693,22 +688,72 @@ local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
 end
 
 local function closeShopOnce()
-	-- Search the live PlayerGui first. The old version only checked direct
-	-- children of Gui, so nested category windows could be missed.
+	-- The game uses more than one GUI name: the category picker is separate
+	-- from the actual Backpacks/Tools/Pets/Crates detail pages.
 	local roots = { playerGui }
 	local g = getMainGui()
 	if g and g ~= playerGui then table.insert(roots, g) end
 
-	local menuNames = { UpgradeShop = true, SelectUpgradeCategory = true }
 	local menus = {}
+	local seen = {}
+	local knownNames = {
+		UpgradeShop = true,
+		SelectUpgradeCategory = true,
+		Backpacks = true,
+		Backpack = true,
+		Tools = true,
+		Pets = true,
+		Crates = true,
+	}
+
+	local function addMenu(obj)
+		if obj and obj:IsA("GuiObject") and obj.Visible and not seen[obj] then
+			seen[obj] = true
+			table.insert(menus, obj)
+		end
+	end
+
 	for _, root in ipairs(roots) do
 		if root then
-			if root:IsA("GuiObject") and menuNames[root.Name] then
-				table.insert(menus, root)
+			if root:IsA("GuiObject") and knownNames[root.Name] then
+				addMenu(root)
 			end
 			for _, obj in ipairs(root:GetDescendants()) do
-				if obj:IsA("GuiObject") and menuNames[obj.Name] then
-					table.insert(menus, obj)
+				if obj:IsA("GuiObject") and knownNames[obj.Name] then
+					addMenu(obj)
+				end
+			end
+
+			-- In the recorded game UI the detail page title is a TextLabel,
+			-- while the containing panel has a separate pink X button.
+			for _, title in ipairs(root:GetDescendants()) do
+				if (title:IsA("TextLabel") or title:IsA("TextButton")) and title.Visible then
+					local t = string.lower((title.Text or ""):gsub("%s+", ""))
+					if t == "backpacks" or t == "backpack" or t == "tools"
+						or t == "pets" or t == "crates" then
+						local ancestor = title.Parent
+						for _ = 1, 7 do
+							if not ancestor or ancestor == root then break end
+							if ancestor:IsA("GuiObject") then
+								local hasClose = false
+								for _, d in ipairs(ancestor:GetDescendants()) do
+									if d:IsA("GuiButton") and d.Visible then
+										local dn = string.lower(d.Name)
+										local dt = (d:IsA("TextButton") and string.lower((d.Text or ""):gsub("%s+", ""))) or ""
+										if string.find(dn, "close", 1, true) or dt == "x" or dt == "×" or dt == "✕" then
+											hasClose = true
+											break
+										end
+									end
+								end
+								if hasClose then
+									addMenu(ancestor)
+									break
+								end
+							end
+							ancestor = ancestor.Parent
+						end
+					end
 				end
 			end
 		end
@@ -717,33 +762,33 @@ local function closeShopOnce()
 	for _, menu in ipairs(menus) do
 		if menu.Parent and menu.Visible then
 			local closeButton = nil
+			local backButton = nil
 			for _, d in ipairs(menu:GetDescendants()) do
 				if d:IsA("GuiButton") and d.Visible then
 					local dn = string.lower(d.Name)
 					local dt = (d:IsA("TextButton") and string.lower((d.Text or ""):gsub("%s+", ""))) or ""
-					if string.find(dn, "back", 1, true)
-						or string.find(dn, "close", 1, true)
-						or dt == "x" or dt == "×" or dt == "✕" then
+					if dt == "x" or dt == "×" or dt == "✕" or string.find(dn, "close", 1, true) then
 						closeButton = d
 						break
+					elseif dt == "back" or string.find(dn, "back", 1, true) then
+						backButton = d
 					end
 				end
 			end
 
-			if closeButton then
-				triggerGuiButton(closeButton)
-				task.wait(0.30)
+			local button = closeButton or backButton
+			if button then
+				triggerGuiButton(button)
+				task.wait(0.25)
 			end
 
-			-- Last-resort local UI cleanup: don't leave an overlay blocking
-			-- the player's screen if the game's close button wasn't detected.
+			-- Only hide the identified shop/category panel, never the whole ScreenGui.
 			if menu.Parent and menu.Visible then
 				menu.Visible = false
 			end
 		end
 	end
 
-	-- Report whether both known shop windows are actually hidden.
 	for _, menu in ipairs(menus) do
 		if menu.Parent and menu.Visible then return false end
 	end
@@ -767,12 +812,42 @@ local function chooseCategoryToCheck(coins)
 	return nil
 end
 
+local function isCategoryPageVisible(category)
+	local wanted = string.lower(category)
+	local g = getMainGui()
+	local roots = { playerGui }
+	if g and g ~= playerGui then table.insert(roots, g) end
+	for _, root in ipairs(roots) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+				local t = string.lower((obj.Text or ""):gsub("%s+", ""))
+				if t == wanted then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 local function openAndScanCategory(cat, coins)
 	local catBtn = findCategoryButton(cat)
 	if catBtn then
 		setStatus("Selecting " .. cat)
 		triggerGuiButton(catBtn)
-		task.wait(0.55)
+		-- Wait for the actual detail-page title to change. If it remains on
+		-- Backpacks while Tools was requested (or vice versa), retry once.
+		for _ = 1, 10 do
+			if not runtime.active or isCategoryPageVisible(cat) then break end
+			task.wait(0.15)
+		end
+		if not isCategoryPageVisible(cat) then
+			local retryBtn = findCategoryButton(cat)
+			if retryBtn then
+				triggerGuiButton(retryBtn)
+				task.wait(0.45)
+			end
+		end
 	end
 
 	local shop = getUpgradeShopGui()
