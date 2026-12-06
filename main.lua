@@ -23,10 +23,12 @@ local state = {
 local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
 local SELL_INDICES = { 26, 161, 146, 119, 190, 187, 240, 87, 135, 50, 169, 132, 53 }
 
--- Build UI
+-- Build UI first so it always appears
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI"
 screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 999
+screenGui.IgnoreGuiInset = true
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
@@ -213,7 +215,6 @@ minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = minimized and "+" or "-"
 end)
 
--- Helpers
 local function getCharacterParts()
 	local char = player.Character
 	if not char then
@@ -291,3 +292,17 @@ local function getNearestCandidate(candidates, referencePos)
 			if dist < bestDist then
 				bestDist = dist
 				bestCF = cf
+			end
+		end
+	end
+
+	return bestCF
+end
+
+local function getMatchingSellCFrame(originPos)
+	local children = workspace:GetChildren()
+	local candidates = {}
+
+	for _, idx in ipairs(SELL_INDICES) do
+		local entry = children[idx]
+		if entry
