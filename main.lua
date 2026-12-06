@@ -639,3 +639,37 @@ task.spawn(function()
 								hub.minShCost = bought and nil or lowest
 							end
 						end
+						closeOpenShops()
+						task.wait(0.35)
+						setStatus("Returning")
+						teleportTo(prevCF, nil)
+						task.wait(0.4)
+					else
+						setStatus("No UpgradeHut")
+					end
+					hub.busy = false
+				elseif not hub.busy then
+					setStatus("Waiting Coins")
+				end
+			end
+
+			if hub.autoRebirth and not hub.busy then
+				local g = getGameGui()
+				if g then
+					for _, desc in ipairs(g:GetDescendants()) do
+						if desc:IsA("GuiButton") and desc.Visible and desc.Name:lower():find("rebirth") then
+							pressButton(desc)
+							task.wait(0.25)
+							break
+						end
+					end
+				end
+			end
+
+			if not hub.busy and not hub.autoSell and not hub.autoUpgrade and not hub.autoRebirth then
+				setStatus("Idle")
+			end
+		end)
+		task.wait(0.25)
+	end
+end)
