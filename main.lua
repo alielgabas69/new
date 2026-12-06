@@ -42,10 +42,8 @@ local state = {
 	busy = false,
 	wasFull = false,
 	returnCFrame = nil,
-	lastUpgradeCheck = 0,
 	minBackpackCost = nil,
 	minShovelCost = nil,
-	lastCoinsAtCheck = nil,
 }
 
 local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
@@ -215,7 +213,6 @@ local function makeToggle(name, textOff, yOffset, key)
 			state.wasFull = false
 			state.returnCFrame = nil
 		elseif key == "autoUpgrade" and state.autoUpgrade then
-			state.lastUpgradeCheck = 0
 			state.minBackpackCost = nil
 			state.minShovelCost = nil
 		end
@@ -528,6 +525,35 @@ local function getPlayerCoins()
 	return nil
 end
 
+local function getNeededRebirthCoins()
+	for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
+		local rebirthFrame = rootGui and rootGui:FindFirstChild("Rebirth")
+		local neededFrame = rebirthFrame and rebirthFrame:FindFirstChild("Needed")
+		local coinsObj = neededFrame and neededFrame:FindFirstChild("Coins")
+		if coinsObj then
+			if coinsObj:IsA("ValueBase") and tonumber(coinsObj.Value) then
+				return tonumber(coinsObj.Value)
+			elseif coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton") then
+				local n = parseNumber(coinsObj.Text)
+				if n then
+					return n
+				end
+			end
+			for _, desc in ipairs(coinsObj:GetDescendants()) do
+				if desc:IsA("ValueBase") and tonumber(desc.Value) then
+					return tonumber(desc.Value)
+				elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					local n = parseNumber(desc.Text)
+					if n then
+						return n
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function getItemPrice(item)
 	if not item then
 		return nil
@@ -557,7 +583,6 @@ local function getItemPrice(item)
 	return nil
 end
 
--- Finds the lowest price of an unowned item in ReplicatedStorage.Backpacks / Shovels
 local function getLowestUnownedFolderPrice(folderName)
 	local folder = ReplicatedStorage:FindFirstChild(folderName)
 	if not folder then
@@ -700,7 +725,6 @@ local function closeShopIfOpen(gui)
 	end
 end
 
--- Returns bought (bool), lowestUnownedPriceSeen (number or nil)
 local function scanDirectionAndBuy(upgradeShop, buyBtn, dirBtn, maxSteps)
 	local lowestSeen = nil
 
@@ -788,29 +812,152 @@ local function openExactCategoryAndBuy(categoryName)
 	return bought, lowest
 end
 
-local function shouldCheckCategory(categoryName, folderName, cachedMinCost, coins)
+-- Checks coins first and picks which category ("Backpack" or "Shovel") is affordable
+local function chooseAffordableCategory(coins)
 	if not coins or coins <= 0 then
-		return false
+		return nil
 	end
 
-	-- 1. Check ReplicatedStorage folder prices excluding already-owned items
-	local folderMin = getLowestUnownedFolderPrice(folderName)
-	if folderMin then
-		return coins >= folderMin
+	local bpFolderPrice = getLowestUnownedFolderPrice("Backpacks")
+	local shFolderPrice = getLowestUnownedFolderPrice("Shovels")
+
+	local bpCost = bpFolderPrice or state.minBackpackCost
+	local shCost = shFolderPrice or state.minShovelCost
+
+	local canBp = (bpCost and bpCost > 0 and coins >= bpCost) or (not bpCost and state.minBackpackCost == nil)
+	local canSh = (shCost and shCost > 0 and coins >= shCost) or (not shCost and state.minShovelCost == nil)
+
+	if canBp and canSh then
+		if bpCost and shCost then
+			return (bpCost <= shCost) and "Backpack" or "Shovel"
+		end
+		return "Shovel"
+	elseif canSh then
+		return "Shovel"
+	elseif canBp then
+		return "Backpack"
 	end
 
-	-- 2. Check cached minimum price learned from the shop UI
-	if cachedMinCost and cachedMinCost > 0 then
-		return coins >= cachedMinCost
-	end
-
-	-- 3. Unknown cost yet: allow initial discovery check
-	return true
+	return nil
 end
 
 local function tryAutoRebirth()
+	local coins = getPlayerCoins()
+	local neededCoins = getNeededRebirthCoins()
+	if not coins or not neededCoins or neededCoins <= 0 or coins < neededCoins then
+		return
+	end
+
 	local pgGui = playerGui:FindFirstChild("Gui")
 	local sgGui = StarterGui:FindFirstChild("Gui")
 
 	local btn = (pgGui and pgGui:FindFirstChild("Buttons") and pgGui.Buttons:FindFirstChild("Rebirth"))
-		or (sgGui and sgGui:FindFirstChild("Buttons")
+		or (sgGui and sgGui:FindFirstChild("Buttons") and sgGui.Buttons:FindFirstChild("Rebirth"))
+
+	local confirmBtn = (pgGui and pgGui:FindFirstChild("Rebirth") and pgGui.Rebirth:FindFirstChild("Rebirth"))
+		or (sgGui and sgGui:FindFirstChild("Rebirth") and sgGui.Rebirth:FindFirstChild("Rebirth"))
+
+	if btn and btn:IsA("GuiObject") and btn.Visible then
+		realClick(btn)
+		task.wait(0.25)
+		if confirmBtn and confirmBtn:IsA("GuiObject") and confirmBtn.Visible then
+			realClick(confirmBtn)
+		end
+		setStatus("Triggered Rebirth (" .. tostring(neededCoins) .. ")", Color3.fromRGB(165, 195, 255))
+	end
+end
+
+closeBtn.MouseButton1Click:Connect(function()
+	state.autoSell = false
+	state.autoUpgrade = false
+	state.autoRebirth = false
+	state.wasFull = false
+	state.returnCFrame = nil
+	unanchorCharacter()
+	screenGui:Destroy()
+end)
+
+task.spawn(function()
+	while screenGui.Parent do
+		pcall(function()
+			local root = getCharacterParts()
+			local areaName = getCurrentAreaName()
+
+			if state.autoSell and root then
+				local fullNow = isBackpackFull()
+
+				if fullNow and not state.wasFull and not state.busy then
+					state.busy = true
+					state.wasFull = true
+					state.returnCFrame = root.CFrame + Vector3.new(0, 2, 0)
+
+					local sellCF = getMatchingSellCFrame(root.Position)
+					if sellCF then
+						setStatus("Selling (" .. (areaName or "Area") .. ")", Color3.fromRGB(245, 195, 95))
+						safeTeleport(sellCF)
+					else
+						setStatus("Sell spot not found", Color3.fromRGB(235, 110, 110))
+						state.busy = false
+					end
+
+				elseif fullNow and state.wasFull then
+					setStatus("Selling in progress...", Color3.fromRGB(245, 195, 95))
+
+				elseif not fullNow and state.wasFull then
+					state.wasFull = false
+					if state.returnCFrame then
+						setStatus("Returning to sand spot", Color3.fromRGB(130, 225, 170))
+						safeTeleport(state.returnCFrame)
+						state.returnCFrame = nil
+					end
+					task.wait(0.35)
+					state.busy = false
+				end
+			end
+
+			if state.autoUpgrade and root and not state.busy and not state.wasFull then
+				local coins = getPlayerCoins()
+				local chosenCat = chooseAffordableCategory(coins)
+
+				if chosenCat then
+					state.busy = true
+					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
+					local hutCF = getMatchingUpgradeCFrame(root.Position)
+
+					if hutCF then
+						setStatus("UpgradeHut -> " .. chosenCat, Color3.fromRGB(145, 195, 255))
+						safeTeleport(hutCF)
+						task.wait(0.45)
+
+						local bought, lowestSeen = openExactCategoryAndBuy(chosenCat)
+						if chosenCat == "Backpack" then
+							state.minBackpackCost = bought and nil or lowestSeen
+						elseif chosenCat == "Shovel" then
+							state.minShovelCost = bought and nil or lowestSeen
+						end
+
+						task.wait(0.35)
+						setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
+						safeTeleport(prevCF)
+						task.wait(0.35)
+					end
+
+					state.busy = false
+				end
+			end
+
+			if state.autoRebirth and not state.busy then
+				tryAutoRebirth()
+			end
+
+			if not state.busy then
+				if state.autoSell or state.autoUpgrade or state.autoRebirth then
+					setStatus("Active" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(130, 225, 170))
+				else
+					setStatus("Idle" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(190, 200, 216))
+				end
+			end
+		end)
+		task.wait(0.25)
+	end
+end)
