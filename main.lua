@@ -76,7 +76,6 @@ frame.Size = UDim2.fromOffset(245, 205)
 frame.Position = UDim2.fromOffset(110, 80)
 frame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 frame.BorderSizePixel = 0
-frame.Active = true
 frame.Parent = sg
 Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
 
@@ -89,6 +88,7 @@ title.TextColor3 = Color3.new(1, 1, 1)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 13
 title.TextXAlignment = Enum.TextXAlignment.Left
+title.Active = true
 title.Parent = frame
 
 local minBtn = Instance.new("TextButton")
@@ -99,6 +99,7 @@ minBtn.Text = "-"
 minBtn.TextColor3 = Color3.new(1, 1, 1)
 minBtn.Font = Enum.Font.GothamBold
 minBtn.TextSize = 14
+minBtn.ZIndex = 5
 minBtn.Parent = frame
 Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
 
@@ -110,6 +111,7 @@ closeBtn.Text = "X"
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.Font = Enum.Font.GothamBold
 closeBtn.TextSize = 12
+closeBtn.ZIndex = 5
 closeBtn.Parent = frame
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
 
@@ -123,7 +125,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -20, 0, 20)
 statusLbl.Position = UDim2.fromOffset(10, 4)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: v9 Ready"
+statusLbl.Text = "Status: v10 Ready"
 statusLbl.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 12
@@ -147,17 +149,23 @@ local function makeToggle(label, y, flag)
 	btn.TextSize = 13
 	btn.AutoButtonColor = true
 	btn.Active = true
+	btn.ZIndex = 5
 	btn.Parent = body
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
-	local lastToggle = 0
-	local function toggleState()
+	local lastClick = 0
+	local function applyVisual()
+		btn.Text = label .. (hub[flag] and ": ON" or ": OFF")
+		btn.BackgroundColor3 = hub[flag] and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
+		setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Active" or "Idle")
+	end
+
+	local function onPress()
 		local now = os.clock()
-		if now - lastToggle < 0.2 then
+		if now - lastClick < 0.15 then
 			return
 		end
-		lastToggle = now
-
+		lastClick = now
 		hub[flag] = not hub[flag]
 		if flag == "autoSell" and not hub.autoSell then
 			hub.wasFull = false
@@ -166,17 +174,11 @@ local function makeToggle(label, y, flag)
 			hub.minBpCost = nil
 			hub.minShCost = nil
 		end
-		btn.Text = label .. (hub[flag] and ": ON" or ": OFF")
-		btn.BackgroundColor3 = hub[flag] and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-		setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Active" or "Idle")
+		applyVisual()
 	end
 
-	btn.MouseButton1Click:Connect(toggleState)
-	btn.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
-			toggleState()
-		end
-	end)
+	btn.MouseButton1Click:Connect(onPress)
+	btn.Activated:Connect(onPress)
 end
 
 makeToggle("Auto Sell", 28, "autoSell")
