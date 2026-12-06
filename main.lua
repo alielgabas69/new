@@ -67,6 +67,7 @@ local runtime = {
 	upgradeCooldownUntil = 0,
 	minBpCost = nil,
 	minShCost = nil,
+	lastCategory = "Backpack",
 }
 _G.SandHubRuntime = runtime
 
@@ -138,7 +139,7 @@ local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 20)
 statusLabel.Position = UDim2.fromOffset(10, 4)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: v13 Ready"
+statusLabel.Text = "Status: v15 Ready"
 statusLabel.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLabel.Font = Enum.Font.GothamMedium
 statusLabel.TextSize = 12
@@ -213,8 +214,12 @@ closeBtn.MouseButton1Click:Connect(function()
 	runtime.autoUpgrade = false
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if root then
 		root.Anchored = false
+	end
+	if hum then
+		hum.PlatformStand = false
 	end
 	screenGui:Destroy()
 end)
@@ -262,6 +267,10 @@ local function parseNumber(raw)
 		multiplier = 1e9
 	elseif string.find(lower, "t", 1, true) then
 		multiplier = 1e12
+	elseif string.find(lower, "qa", 1, true) then
+		multiplier = 1e15
+	elseif string.find(lower, "qi", 1, true) then
+		multiplier = 1e18
 	end
 	local cleaned = string.gsub(raw, "[^%d%.]", "")
 	local num = tonumber(cleaned)
@@ -280,21 +289,29 @@ local function getPlayerCoins()
 		if coinsNode then
 			if (coinsNode:IsA("TextLabel") or coinsNode:IsA("TextButton")) and coinsNode.Visible then
 				local n = parseNumber(coinsNode.Text)
-				if n and n > 0 then
+				if n then
 					return n
 				end
 			end
 			for _, d in ipairs(coinsNode:GetDescendants()) do
 				if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Visible then
 					local n = parseNumber(d.Text)
-					if n and n > 0 then
+					if n then
 						return n
 					end
 				end
 			end
 		end
 	end
-	return 1e9
+	local ls = player:FindFirstChild("leaderstats")
+	if ls then
+		for _, stat in ipairs(ls:GetChildren()) do
+			if stat:IsA("ValueBase") and tonumber(stat.Value) then
+				return tonumber(stat.Value)
+			end
+		end
+	end
+	return nil
 end
 
 local function triggerGuiButton(obj)
@@ -333,6 +350,31 @@ local function getRootPart()
 		return nil
 	end
 	return ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function stabilizeCharacter(char, hum, root)
+	if hum then
+		pcall(function()
+			hum.PlatformStand = false
+			hum.Sit = false
+			hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end)
+	end
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end
+	if root then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		local _, yRot, _ = root.CFrame:ToEulerAnglesYXZ()
+		root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, yRot, 0)
+	end
 end
 
 local function getTargetCFrame(inst, yOffset)
@@ -375,20 +417,25 @@ local function fireTouchOnce(inst)
 end
 
 local function moveToCFrame(cf, inst, doTouch)
+	local char = player.Character
 	local root = getRootPart()
-	if not root or not cf then
+	if not char or not root or not cf then
 		return
 	end
-	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum then
+		hum.PlatformStand = false
 		hum.Sit = false
 	end
 	root.Anchored = true
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
-	root.CFrame = cf + Vector3.new(0, 1.5, 0)
-	task.wait(0.15)
+	local _, yRot, _ = cf:ToEulerAnglesYXZ()
+	root.CFrame = CFrame.new(cf.Position + Vector3.new(0, 2.2, 0)) * CFrame.Angles(0, yRot, 0)
+	stabilizeCharacter(char, hum, root)
+	task.wait(0.14)
 	root.Anchored = false
+	stabilizeCharacter(char, hum, root)
 	if doTouch and inst then
 		fireTouchOnce(inst)
 	end
@@ -470,6 +517,26 @@ local function getUpgradeShopGui()
 	return nil
 end
 
+local function findBuyButton(shop)
+	if not shop then
+		return nil
+	end
+	local direct = shop:FindFirstChild("Buy", true)
+	if direct and (direct:IsA("GuiButton") or direct:IsA("TextLabel") or direct:IsA("TextButton")) then
+		return direct
+	end
+	for _, d in ipairs(shop:GetDescendants()) do
+		if d:IsA("GuiButton") then
+			local dn = string.lower(d.Name)
+			local dt = (d:IsA("TextButton") and string.lower(d.Text)) or ""
+			if string.find(dn, "buy", 1, true) or string.find(dt, "buy", 1, true) then
+				return d
+			end
+		end
+	end
+	return nil
+end
+
 local function getItemCost(buyBtn)
 	if not buyBtn then
 		return nil
@@ -529,20 +596,22 @@ local function snapshotShopState(shop, buyBtn)
 	return table.concat(items, "|")
 end
 
-local function scanAndPurchase(shop, buyBtn, dirBtn)
+local function scanAndPurchase(shop, buyBtn, dirBtn, coins)
 	local lowestCost = nil
 	local function checkCurrent()
-		local coins = getPlayerCoins()
+		local currentCoins = coins or getPlayerCoins()
 		local cost = getItemCost(buyBtn)
 		if cost and cost > 0 then
 			if not lowestCost or cost < lowestCost then
 				lowestCost = cost
 			end
-			if coins and coins >= cost and buyBtn.Visible then
+			if currentCoins and currentCoins >= cost and buyBtn.Visible then
 				setStatus("Buying (" .. tostring(cost) .. ")")
-				task.wait(0.25)
+				task.wait(0.2)
 				triggerGuiButton(buyBtn)
-				task.wait(0.55)
+				task.wait(0.35)
+				triggerGuiButton(buyBtn)
+				task.wait(0.45)
 				return true
 			end
 		end
@@ -556,13 +625,13 @@ local function scanAndPurchase(shop, buyBtn, dirBtn)
 		return false, lowestCost
 	end
 
-	for _ = 1, 10 do
+	for _ = 1, 14 do
 		if not runtime.active or not runtime.autoUpgrade then
 			break
 		end
 		local prevSnap = snapshotShopState(shop, buyBtn)
 		triggerGuiButton(dirBtn)
-		task.wait(0.45)
+		task.wait(0.4)
 		if snapshotShopState(shop, buyBtn) == prevSnap then
 			break
 		end
@@ -596,47 +665,96 @@ local function closeShopOnce()
 	end
 end
 
-local function selectUpgradeCategory(coins)
+local function canAffordAnyKnownUpgrade(coins)
 	if not coins or coins <= 0 then
-		return "Shovel"
+		return false
 	end
 	local bp = runtime.minBpCost
 	local sh = runtime.minShCost
-	local canBp = (bp and coins >= bp) or (not bp)
-	local canSh = (sh and coins >= sh) or (not sh)
+	if bp and sh then
+		return coins >= math.min(bp, sh)
+	elseif bp then
+		return coins >= bp
+	elseif sh then
+		return coins >= sh
+	end
+	return true
+end
+
+local function chooseCategoryToCheck(coins)
+	local bp = runtime.minBpCost
+	local sh = runtime.minShCost
+	local canBp = bp and coins >= bp
+	local canSh = sh and coins >= sh
 	if canBp and canSh then
-		if bp and sh then
-			return (bp <= sh) and "Backpack" or "Shovel"
-		end
-		return "Shovel"
-	elseif canSh then
-		return "Shovel"
+		return (bp <= sh) and "Backpack" or "Shovel"
 	elseif canBp then
 		return "Backpack"
+	elseif canSh then
+		return "Shovel"
 	end
-	return "Shovel"
+	if not bp then
+		return "Backpack"
+	elseif not sh then
+		return "Shovel"
+	end
+	return nil
+end
+
+local function openAndScanCategory(cat, coins)
+	local catBtn = findCategoryButton(cat)
+	if catBtn then
+		setStatus("Selecting " .. cat)
+		triggerGuiButton(catBtn)
+		task.wait(0.55)
+	end
+
+	local shop = getUpgradeShopGui()
+	local buyBtn = findBuyButton(shop)
+	local bought, lowRight, lowLeft = false, nil, nil
+	if buyBtn and shop and shop.Visible then
+		setStatus("Scanning " .. cat)
+		bought, lowRight = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Right", true), coins)
+		if not bought then
+			bought, lowLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left", true), coins)
+		end
+		local lowest = lowRight
+		if lowLeft and (not lowest or lowLeft < lowest) then
+			lowest = lowLeft
+		end
+		if cat == "Backpack" then
+			runtime.minBpCost = bought and nil or lowest
+		elseif cat == "Shovel" then
+			runtime.minShCost = bought and nil or lowest
+		end
+	end
+	return bought
 end
 
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
 			local now = os.clock()
+			local char = player.Character
 			local root = getRootPart()
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
 			if not root then
 				setStatus("Waiting Character...")
 				return
 			end
+			stabilizeCharacter(char, hum, root)
 
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
-					local prevCF = root.CFrame + Vector3.new(0, 2, 0)
+					local prevCF = root.CFrame
 					local sellCF, sellInst = findNearestWorkspaceHut("SellHut", root.Position)
 					if sellCF then
 						setStatus("Selling")
 						moveToCFrame(sellCF, sellInst, true)
 						local waitStart = os.clock()
 						while runtime.active and isBackpackFull() and (os.clock() - waitStart) < 3 do
+							stabilizeCharacter(player.Character, player.Character and player.Character:FindFirstChildOfClass("Humanoid"), getRootPart())
 							fireTouchOnce(sellInst)
 							task.wait(0.35)
 						end
@@ -654,84 +772,57 @@ task.spawn(function()
 			end
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
-				runtime.busy = true
 				local coins = getPlayerCoins()
-				local cat = selectUpgradeCategory(coins)
-				local prevCF = root.CFrame + Vector3.new(0, 2, 0)
-				local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
-
-				if hutCF then
-					setStatus("Going Hut -> " .. cat)
-					moveToCFrame(hutCF, hutInst, true)
-
-					local g = getMainGui()
-					local catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
-					local shop = getUpgradeShopGui()
-
-					if not (shop and shop.Visible) and not (catFrame and catFrame.Visible) then
-						for _ = 1, 5 do
-							if not runtime.active or not runtime.autoUpgrade then
-								break
-							end
-							shop = getUpgradeShopGui()
-							catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
-							if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
-								break
-							end
-							fireTouchOnce(hutInst)
-							task.wait(0.25)
-						end
-					end
-
-					if not (shop and shop.Visible) and catFrame and catFrame.Visible then
-						setStatus("Selecting " .. cat)
-						local catBtn = findCategoryButton(cat)
-						if catBtn then
-							triggerGuiButton(catBtn)
-							task.wait(0.55)
-						end
-					end
-
-					shop = getUpgradeShopGui()
-					local buyBtn = shop and shop:FindFirstChild("Buy")
-					local bought, lowRight, lowLeft = false, nil, nil
-					if buyBtn and shop and shop.Visible then
-						setStatus("Scanning " .. cat)
-						bought, lowRight = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Right"))
-						if not bought then
-							bought, lowLeft = scanAndPurchase(shop, buyBtn, shop:FindFirstChild("Left"))
-						end
-						local lowest = lowRight
-						if lowLeft and (not lowest or lowLeft < lowest) then
-							lowest = lowLeft
-						end
-						if cat == "Backpack" then
-							runtime.minBpCost = bought and nil or lowest
-						elseif cat == "Shovel" then
-							runtime.minShCost = bought and nil or lowest
-						end
-					end
-
-					closeShopOnce()
-					setStatus("Returning")
-					moveToCFrame(prevCF, nil, false)
-					runtime.upgradeCooldownUntil = os.clock() + 4
+				if not coins or coins <= 0 or not canAffordAnyKnownUpgrade(coins) then
+					setStatus("Not Enough Coins")
+					runtime.upgradeCooldownUntil = os.clock() + 1.5
 				else
-					setStatus("UpgradeHut Not Found")
-					runtime.upgradeCooldownUntil = os.clock() + 2
-				end
-				runtime.busy = false
-			end
+					local cat = chooseCategoryToCheck(coins)
+					if not cat then
+						setStatus("Not Enough Coins")
+						runtime.upgradeCooldownUntil = os.clock() + 1.5
+					else
+						runtime.busy = true
+						local prevCF = root.CFrame
+						local hutCF, hutInst = findNearestWorkspaceHut("UpgradeHut", root.Position)
 
-			if not runtime.busy and not runtime.autoSell and not runtime.autoUpgrade then
-				setStatus("Idle")
-			end
-		end)
+						if hutCF then
+							setStatus("Going Hut -> " .. cat)
+							moveToCFrame(hutCF, hutInst, true)
 
-		if not okTick then
-			runtime.busy = false
-			setStatus("Error: " .. tostring(tickErr))
-		end
-		task.wait(0.25)
-	end
-end)
+							local g = getMainGui()
+							local catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
+							local shop = getUpgradeShopGui()
+
+							if not (shop and shop.Visible) and not (catFrame and catFrame.Visible) then
+								for _ = 1, 5 do
+									if not runtime.active or not runtime.autoUpgrade then
+										break
+									end
+									stabilizeCharacter(player.Character, player.Character and player.Character:FindFirstChildOfClass("Humanoid"), getRootPart())
+									shop = getUpgradeShopGui()
+									catFrame = g and g:FindFirstChild("SelectUpgradeCategory")
+									if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
+										break
+									end
+									fireTouchOnce(hutInst)
+									task.wait(0.25)
+								end
+							end
+
+							local bought = false
+							if (shop and shop.Visible) or (catFrame and catFrame.Visible) then
+								bought = openAndScanCategory(cat, coins)
+								if not bought and cat == "Backpack" and runtime.minShCost and coins >= runtime.minShCost then
+									closeShopOnce()
+									task.wait(0.25)
+									bought = openAndScanCategory("Shovel", coins)
+								elseif not bought and cat == "Shovel" and runtime.minBpCost and coins >= runtime.minBpCost then
+									closeShopOnce()
+									task.wait(0.25)
+									bought = openAndScanCategory("Backpack", coins)
+								end
+							end
+
+							closeShopOnce()
+							setStatus("Returning
