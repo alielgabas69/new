@@ -46,6 +46,7 @@ local state = {
 local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
 local SELL_INDICES = { 26, 161, 146, 119, 190, 187, 240, 87, 135, 50, 169, 132, 53 }
 
+-- Build UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI"
 screenGui.ResetOnSpawn = false
@@ -237,6 +238,7 @@ minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = minimized and "+" or "-"
 end)
 
+-- Helpers
 local function getCharacterParts()
 	local char = player.Character
 	if not char then
@@ -471,6 +473,24 @@ local function getPlayerCoins()
 	return nil
 end
 
+local function getUpgradeCost(buyBtn)
+	if not buyBtn then
+		return nil
+	end
+	local amountObj = buyBtn:FindFirstChild("Amount", true)
+	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
+		local n = parseNumber(amountObj.Text)
+		if n then
+			return n
+		end
+	end
+	local coinsObj = buyBtn:FindFirstChild("Coins", true)
+	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
+		return parseNumber(coinsObj.Text)
+	end
+	return nil
+end
+
 local function getItemPrice(item)
 	if not item then
 		return nil
@@ -517,24 +537,6 @@ local function hasAffordableItemInFolder(folderName, coins)
 	return false
 end
 
-local function getUpgradeCost(buyBtn)
-	if not buyBtn then
-		return nil
-	end
-	local amountObj = buyBtn:FindFirstChild("Amount", true)
-	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
-		local n = parseNumber(amountObj.Text)
-		if n then
-			return n
-		end
-	end
-	local coinsObj = buyBtn:FindFirstChild("Coins", true)
-	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
-		return parseNumber(coinsObj.Text)
-	end
-	return nil
-end
-
 local function hasAffordableUpgrade()
 	local coins = getPlayerCoins()
 	if not coins then
@@ -552,7 +554,7 @@ local function hasAffordableUpgrade()
 	return (cost and coins >= cost) or false
 end
 
-local function tryUpgradeCategory(categoryName)
+local function browseAndBuyCategory(categoryName)
 	local gui = playerGui:FindFirstChild("Gui")
 	if not gui then
 		return false
@@ -562,6 +564,8 @@ local function tryUpgradeCategory(categoryName)
 	local catBtn = catFolder and catFolder:FindFirstChild(categoryName)
 	local upgradeShop = gui:FindFirstChild("UpgradeShop")
 	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+	local leftBtn = upgradeShop and upgradeShop:FindFirstChild("Left")
+	local rightBtn = upgradeShop and upgradeShop:FindFirstChild("Right")
 
 	if not buyBtn then
 		return false
@@ -573,11 +577,41 @@ local function tryUpgradeCategory(categoryName)
 	end
 
 	local coins = getPlayerCoins()
-	local cost = getUpgradeCost(buyBtn)
+	if not coins then
+		return false
+	end
 
-	if coins and cost and coins >= cost and buyBtn.Visible then
+	-- Check current item first, then step Right and Left to find an affordable item
+	local cost = getUpgradeCost(buyBtn)
+	if cost and coins >= cost and buyBtn.Visible then
 		fireGuiControl(buyBtn)
 		return true
+	end
+
+	if rightBtn then
+		for _ = 1, 15 do
+			fireGuiControl(rightBtn)
+			task.wait(0.12)
+			coins = getPlayerCoins() or coins
+			cost = getUpgradeCost(buyBtn)
+			if cost and coins >= cost and buyBtn.Visible then
+				fireGuiControl(buyBtn)
+				return true
+			end
+		end
+	end
+
+	if leftBtn then
+		for _ = 1, 15 do
+			fireGuiControl(leftBtn)
+			task.wait(0.12)
+			coins = getPlayerCoins() or coins
+			cost = getUpgradeCost(buyBtn)
+			if cost and coins >= cost and buyBtn.Visible then
+				fireGuiControl(buyBtn)
+				return true
+			end
+		end
 	end
 
 	return false
@@ -661,9 +695,9 @@ task.spawn(function()
 						setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
 						safeTeleport(hutCF)
 						task.wait(0.35)
-						tryUpgradeCategory("Backpack")
+						browseAndBuyCategory("Backpack")
 						task.wait(0.25)
-						tryUpgradeCategory("Shovel")
+						browseAndBuyCategory("Shovel")
 						task.wait(0.35)
 						setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
 						safeTeleport(prevCF)
