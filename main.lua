@@ -125,7 +125,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -20, 0, 20)
 statusLbl.Position = UDim2.fromOffset(10, 4)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: v10 Ready"
+statusLbl.Text = "Status: v11 Ready"
 statusLbl.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 12
@@ -154,12 +154,6 @@ local function makeToggle(label, y, flag)
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 
 	local lastClick = 0
-	local function applyVisual()
-		btn.Text = label .. (hub[flag] and ": ON" or ": OFF")
-		btn.BackgroundColor3 = hub[flag] and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-		setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Active" or "Idle")
-	end
-
 	local function onPress()
 		local now = os.clock()
 		if now - lastClick < 0.15 then
@@ -174,7 +168,9 @@ local function makeToggle(label, y, flag)
 			hub.minBpCost = nil
 			hub.minShCost = nil
 		end
-		applyVisual()
+		btn.Text = label .. (hub[flag] and ": ON" or ": OFF")
+		btn.BackgroundColor3 = hub[flag] and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
+		setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Running..." or "Idle")
 	end
 
 	btn.MouseButton1Click:Connect(onPress)
@@ -268,7 +264,15 @@ local function getCoins()
 			end
 		end
 	end
-	return 0
+	local ls = player:FindFirstChild("leaderstats")
+	if ls then
+		for _, stat in ipairs(ls:GetChildren()) do
+			if stat:IsA("ValueBase") and tonumber(stat.Value) and tonumber(stat.Value) > 0 then
+				return tonumber(stat.Value)
+			end
+		end
+	end
+	return 1e9
 end
 
 local function pressButton(obj)
@@ -301,8 +305,8 @@ local function pressButton(obj)
 end
 
 local function getHrp()
-	local ch = player.Character
-	return ch and ch:FindFirstChild("HumanoidRootPart")
+	local ch = player.Character or player.CharacterAdded:Wait()
+	return ch:FindFirstChild("HumanoidRootPart") or ch:WaitForChild("HumanoidRootPart", 5)
 end
 
 local function getPartCF(inst, offsetY)
@@ -318,30 +322,48 @@ local function getPartCF(inst, offsetY)
 		if ok and piv then
 			return piv + Vector3.new(0, offsetY, 0)
 		end
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") then
+				return d.CFrame + Vector3.new(0, d.Size.Y * 0.5 + offsetY, 0)
+			end
+		end
 	end
 	return nil
 end
 
-local function touchInstance(inst)
+local function interactWithInstance(inst)
 	local hrp = getHrp()
-	if not hrp or not inst or typeof(firetouchinterest) ~= "function" then
+	if not hrp or not inst then
 		return
 	end
-	local parts = {}
-	if inst:IsA("BasePart") then
-		table.insert(parts, inst)
-	end
-	for _, d in ipairs(inst:GetDescendants()) do
-		if d:IsA("BasePart") then
-			table.insert(parts, d)
+	if typeof(firetouchinterest) == "function" then
+		local parts = {}
+		if inst:IsA("BasePart") then
+			table.insert(parts, inst)
+		end
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") then
+				table.insert(parts, d)
+			end
+		end
+		for _, p in ipairs(parts) do
+			pcall(function()
+				firetouchinterest(hrp, p, 0)
+				task.wait(0.03)
+				firetouchinterest(hrp, p, 1)
+			end)
 		end
 	end
-	for _, p in ipairs(parts) do
-		pcall(function()
-			firetouchinterest(hrp, p, 0)
-			task.wait(0.04)
-			firetouchinterest(hrp, p, 1)
-		end)
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("ProximityPrompt") and typeof(fireproximityprompt) == "function" then
+			pcall(function()
+				fireproximityprompt(d)
+			end)
+		elseif d:IsA("ClickDetector") and typeof(fireclickdetector) == "function" then
+			pcall(function()
+				fireclickdetector(d)
+			end)
+		end
 	end
 end
 
@@ -361,13 +383,13 @@ local function teleportTo(cf, inst)
 	task.wait(0.12)
 	hrp.Anchored = false
 	if inst then
-		touchInstance(inst)
+		interactWithInstance(inst)
 	end
 end
 
 local function findNearestHut(hutName, originPos)
 	local bestCF, bestInst, bestDist = nil, nil, math.huge
-	for _, child in ipairs(workspace:GetChildren()) do
+	for _, child in ipairs(workspace:GetDescendants()) do
 		if child.Name == hutName then
 			local cf = getPartCF(child, 2.5)
 			if cf then
@@ -575,9 +597,14 @@ end
 
 task.spawn(function()
 	while hub.running and _G.SandHubState == hub and sg.Parent do
-		pcall(function()
+		local okLoop, errLoop = pcall(function()
 			local hrp = getHrp()
-			if hub.autoSell and hrp then
+			if not hrp then
+				setStatus("No HRP")
+				return
+			end
+
+			if hub.autoSell then
 				local full = isBackpackFull()
 				if full and not hub.wasFull and not hub.busy then
 					hub.busy = true
@@ -601,58 +628,54 @@ task.spawn(function()
 					task.wait(0.3)
 					hub.busy = false
 				elseif not hub.busy then
-					setStatus("Auto Sell Ready")
+					setStatus("Auto Sell: Waiting Full")
 				end
 			end
 
-			if hub.autoUpgrade and hrp and not hub.busy and not hub.wasFull then
+			if hub.autoUpgrade and not hub.busy and not hub.wasFull then
 				local coins = getCoins()
-				local cat = pickCategory(coins)
-				if cat then
-					hub.busy = true
-					local prevCF = hrp.CFrame + Vector3.new(0, 2, 0)
-					local hcf, hInst = findNearestHut("UpgradeHut", hrp.Position)
-					if hcf then
-						setStatus("Going Hut -> " .. cat)
-						teleportTo(hcf, hInst)
-						task.wait(0.7)
-						local catBtn = getCategoryBtn(cat)
-						if catBtn then
-							setStatus("Selecting " .. cat)
-							pressButton(catBtn)
-							task.wait(0.6)
-						end
-						local shop = findShopGui()
-						local buyBtn = shop and (shop:FindFirstChild("Buy", true) or shop:FindFirstChild("Purchase", true))
-						local bought, lowRight, lowLeft = false, nil, nil
-						if buyBtn and shop and shop.Visible then
-							setStatus("Scanning " .. cat)
-							bought, lowRight = scanShop(shop, buyBtn, shop:FindFirstChild("Right", true) or shop:FindFirstChild("Next", true))
-							if not bought then
-								bought, lowLeft = scanShop(shop, buyBtn, shop:FindFirstChild("Left", true) or shop:FindFirstChild("Prev", true))
-							end
-							local lowest = lowRight
-							if lowLeft and (not lowest or lowLeft < lowest) then
-								lowest = lowLeft
-							end
-							if cat == "Backpack" then
-								hub.minBpCost = bought and nil or lowest
-							elseif cat == "Shovel" then
-								hub.minShCost = bought and nil or lowest
-							end
-						end
-						closeOpenShops()
-						task.wait(0.35)
-						setStatus("Returning")
-						teleportTo(prevCF, nil)
-						task.wait(0.4)
-					else
-						setStatus("No UpgradeHut")
+				local cat = pickCategory(coins) or "Shovel"
+				hub.busy = true
+				local prevCF = hrp.CFrame + Vector3.new(0, 2, 0)
+				local hcf, hInst = findNearestHut("UpgradeHut", hrp.Position)
+				if hcf then
+					setStatus("Going Hut -> " .. cat)
+					teleportTo(hcf, hInst)
+					task.wait(0.7)
+					local catBtn = getCategoryBtn(cat)
+					if catBtn then
+						setStatus("Selecting " .. cat)
+						pressButton(catBtn)
+						task.wait(0.6)
 					end
-					hub.busy = false
-				elseif not hub.busy then
-					setStatus("Waiting Coins")
+					local shop = findShopGui()
+					local buyBtn = shop and (shop:FindFirstChild("Buy", true) or shop:FindFirstChild("Purchase", true))
+					local bought, lowRight, lowLeft = false, nil, nil
+					if buyBtn and shop and shop.Visible then
+						setStatus("Scanning " .. cat)
+						bought, lowRight = scanShop(shop, buyBtn, shop:FindFirstChild("Right", true) or shop:FindFirstChild("Next", true))
+						if not bought then
+							bought, lowLeft = scanShop(shop, buyBtn, shop:FindFirstChild("Left", true) or shop:FindFirstChild("Prev", true))
+						end
+						local lowest = lowRight
+						if lowLeft and (not lowest or lowLeft < lowest) then
+							lowest = lowLeft
+						end
+						if cat == "Backpack" then
+							hub.minBpCost = bought and nil or lowest
+						elseif cat == "Shovel" then
+							hub.minShCost = bought and nil or lowest
+						end
+					end
+					closeOpenShops()
+					task.wait(0.35)
+					setStatus("Returning")
+					teleportTo(prevCF, nil)
+					task.wait(0.4)
+				else
+					setStatus("No UpgradeHut")
 				end
+				hub.busy = false
 			end
 
 			if hub.autoRebirth and not hub.busy then
@@ -672,6 +695,9 @@ task.spawn(function()
 				setStatus("Idle")
 			end
 		end)
+		if not okLoop then
+			setStatus("Err: " .. tostring(errLoop))
+		end
 		task.wait(0.25)
 	end
 end)
