@@ -138,7 +138,7 @@ local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 20)
 statusLabel.Position = UDim2.fromOffset(10, 4)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: v16 Ready"
+statusLabel.Text = "Status: v17 Ready"
 statusLabel.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLabel.Font = Enum.Font.GothamMedium
 statusLabel.TextSize = 12
@@ -856,21 +856,3 @@ task.spawn(function()
 							closeShopOnce()
 							setStatus("Returning")
 							moveToCFrame(prevCF, nil, false)
-							runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 3.5)
-						else
-							setStatus("UpgradeHut Not Found")
-							runtime.upgradeCooldownUntil = os.clock() + 2
-						end
-						runtime.busy = false
-					end
-				end
-			end
-
-			if not runtime.busy and not runtime.autoSell and not runtime.autoUpgrade then
-				setStatus("Idle")
-			end
-		end)
-
-		if not okTick then
-			runtime.busy = false
-			setStatus("Error:
