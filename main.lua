@@ -11,7 +11,6 @@ if existing then
 	existing:Destroy()
 end
 
--- State flags
 local state = {
 	autoSell = false,
 	autoUpgrade = false,
@@ -21,11 +20,10 @@ local state = {
 	returnCFrame = nil,
 }
 
--- Listed index tables from your dump
 local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
 local SELL_INDICES = { 26, 161, 146, 119, 190, 187, 240, 87, 135, 50, 169, 132, 53 }
 
--- Build sleek UI
+-- Build UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI"
 screenGui.ResetOnSpawn = false
@@ -49,7 +47,6 @@ mainStroke.Color = Color3.fromRGB(48, 56, 72)
 mainStroke.Thickness = 1
 mainStroke.Parent = mainFrame
 
--- Header bar (draggable)
 local header = Instance.new("Frame")
 header.Size = UDim2.new(1, 0, 0, 38)
 header.BackgroundColor3 = Color3.fromRGB(25, 30, 40)
@@ -99,7 +96,6 @@ local closeCorner = Instance.new("UICorner")
 closeCorner.CornerRadius = UDim.new(0, 6)
 closeCorner.Parent = closeBtn
 
--- Dragging support
 do
 	local dragging = false
 	local dragInput, dragStart, startPos
@@ -109,7 +105,6 @@ do
 			dragging = true
 			dragStart = input.Position
 			startPos = mainFrame.Position
-
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
 					dragging = false
@@ -186,6 +181,10 @@ local function makeToggle(name, textOff, yOffset, key)
 
 	btn.MouseButton1Click:Connect(function()
 		state[key] = not state[key]
+		if key == "autoSell" and not state.autoSell then
+			state.wasFull = false
+			state.returnCFrame = nil
+		end
 		if state[key] then
 			btn.Text = textOff .. ": ON"
 			btn.BackgroundColor3 = Color3.fromRGB(36, 128, 82)
@@ -214,7 +213,7 @@ minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = minimized and "+" or "-"
 end)
 
--- Character & world helpers
+-- Helpers
 local function getCharacterParts()
 	local char = player.Character
 	if not char then
@@ -315,15 +314,9 @@ local function getMatchingSellCFrame(originPos)
 		end
 	end
 
-	local sellHutDirect = workspace:FindFirstChild("SellHut", true)
-	if sellHutDirect then
-		table.insert(candidates, sellHutDirect)
-	end
-
-	for _, desc in ipairs(workspace:GetDescendants()) do
-		if desc.Name == "ShopBase" or desc.Name == "SellHut" then
-			table.insert(candidates, desc)
-		end
+	local sellHut = workspace:FindFirstChild("SellHut", true)
+	if sellHut then
+		table.insert(candidates, sellHut)
 	end
 
 	return getNearestCandidate(candidates, originPos)
@@ -345,15 +338,9 @@ local function getMatchingUpgradeCFrame(originPos)
 		end
 	end
 
-	local hutDirect = workspace:FindFirstChild("UpgradeHut", true)
-	if hutDirect then
-		table.insert(candidates, hutDirect)
-	end
-
-	for _, desc in ipairs(workspace:GetDescendants()) do
-		if desc.Name == "UpgradeHut" then
-			table.insert(candidates, desc)
-		end
+	local hut = workspace:FindFirstChild("UpgradeHut", true)
+	if hut then
+		table.insert(candidates, hut)
 	end
 
 	return getNearestCandidate(candidates, originPos)
@@ -409,22 +396,101 @@ local function fireGuiControl(guiObj)
 	return false
 end
 
-local function canAffordUpgrade()
-	local gui = playerGui:FindFirstChild("Gui")
-	local buttons = gui and gui:FindFirstChild("Buttons")
-	if not buttons then
-		return false
+local function parseNumber(text)
+	if type(text) ~= "string" then
+		return nil
 	end
+	local cleaned = string.gsub(text, "[^%d%.]", "")
+	return tonumber(cleaned)
+end
 
-	for _, child in ipairs(buttons:GetDescendants()) do
-		if child:IsA("GuiObject") and child.Visible then
-			local n = string.lower(child.Name)
-			if string.find(n, "shovel") or string.find(n, "backpack") or string.find(n, "upgrade") then
-				return true
+local function getPlayerCoins()
+	local ls = player:FindFirstChild("leaderstats")
+	if ls then
+		for _, statName in ipairs({ "Coins", "Coin", "Money", "Cash" }) do
+			local v = ls:FindFirstChild(statName)
+			if v and v:IsA("ValueBase") and tonumber(v.Value) then
+				return tonumber(v.Value)
 			end
 		end
 	end
+
+	local gui = playerGui:FindFirstChild("Gui")
+	local buttons = gui and gui:FindFirstChild("Buttons")
+	local coinsObj = buttons and buttons:FindFirstChild("Coins")
+	if coinsObj then
+		if coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton") then
+			return parseNumber(coinsObj.Text)
+		end
+		local amt = coinsObj:FindFirstChild("Amount", true)
+		if amt and (amt:IsA("TextLabel") or amt:IsA("TextButton")) then
+			return parseNumber(amt.Text)
+		end
+	end
+
+	return nil
+end
+
+local function getUpgradeCost(buyBtn)
+	if not buyBtn then
+		return nil
+	end
+	local amountObj = buyBtn:FindFirstChild("Amount", true)
+	if amountObj and (amountObj:IsA("TextLabel") or amountObj:IsA("TextButton")) then
+		local n = parseNumber(amountObj.Text)
+		if n then
+			return n
+		end
+	end
+	local coinsObj = buyBtn:FindFirstChild("Coins", true)
+	if coinsObj and (coinsObj:IsA("TextLabel") or coinsObj:IsA("TextButton")) then
+		return parseNumber(coinsObj.Text)
+	end
+	return nil
+end
+
+local function tryUpgradeCategory(categoryName)
+	local gui = playerGui:FindFirstChild("Gui")
+	if not gui then
+		return false
+	end
+
+	local catFolder = gui:FindFirstChild("SelectUpgradeCategory")
+	local catBtn = catFolder and catFolder:FindFirstChild(categoryName)
+	local upgradeShop = gui:FindFirstChild("UpgradeShop")
+	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+
+	if not buyBtn then
+		return false
+	end
+
+	if catBtn then
+		fireGuiControl(catBtn)
+		task.wait(0.2)
+	end
+
+	local coins = getPlayerCoins()
+	local cost = getUpgradeCost(buyBtn)
+
+	if coins and cost and coins >= cost and buyBtn.Visible then
+		fireGuiControl(buyBtn)
+		return true
+	end
+
 	return false
+end
+
+local function hasAffordableUpgrade()
+	local gui = playerGui:FindFirstChild("Gui")
+	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
+	local buyBtn = upgradeShop and upgradeShop:FindFirstChild("Buy")
+	if not buyBtn then
+		return false
+	end
+
+	local coins = getPlayerCoins()
+	local cost = getUpgradeCost(buyBtn)
+	return (coins and cost and coins >= cost) or false
 end
 
 local function tryAutoRebirth()
@@ -463,7 +529,7 @@ task.spawn(function()
 		local root = getCharacterParts()
 		local areaName = getCurrentAreaName()
 
-		-- 1. Auto Sell (area-matched + return to exact spot)
+		-- 1. Auto Sell (only when state.autoSell is ON)
 		if state.autoSell and root then
 			local fullNow = isBackpackFull()
 
@@ -496,18 +562,22 @@ task.spawn(function()
 			end
 		end
 
-		-- 2. Auto Upgrade (area-matched + return to exact spot)
+		-- 2. Auto Upgrade (only when state.autoUpgrade is ON)
 		if state.autoUpgrade and root and not state.busy and not state.wasFull then
-			if canAffordUpgrade() then
+			if hasAffordableUpgrade() then
 				state.busy = true
 				local prevCF = root.CFrame + Vector3.new(0, 2, 0)
 				local hutCF = getMatchingUpgradeCFrame(root.Position)
 
 				if hutCF then
-					setStatus("Going to UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
+					setStatus("UpgradeHut (" .. (areaName or "Area") .. ")", Color3.fromRGB(145, 195, 255))
 					safeTeleport(hutCF)
-					task.wait(0.6)
-					setStatus("Returning after upgrade", Color3.fromRGB(130, 225, 170))
+					task.wait(0.35)
+					tryUpgradeCategory("Backpack")
+					task.wait(0.25)
+					tryUpgradeCategory("Shovel")
+					task.wait(0.35)
+					setStatus("Returning to spot", Color3.fromRGB(130, 225, 170))
 					safeTeleport(prevCF)
 					task.wait(0.35)
 				end
@@ -516,15 +586,17 @@ task.spawn(function()
 			end
 		end
 
-		-- 3. Auto Rebirth
+		-- 3. Auto Rebirth (only when state.autoRebirth is ON)
 		if state.autoRebirth and not state.busy then
 			tryAutoRebirth()
 		end
 
-		if not state.busy and not state.autoSell and not state.autoUpgrade and not state.autoRebirth then
-			setStatus("Idle" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(190, 200, 216))
-		elseif not state.busy and (state.autoSell or state.autoUpgrade or state.autoRebirth) then
-			setStatus("Collecting" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(130, 225, 170))
+		if not state.busy then
+			if state.autoSell or state.autoUpgrade or state.autoRebirth then
+				setStatus("Active" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(130, 225, 170))
+			else
+				setStatus("Idle" .. (areaName and (" (" .. areaName .. ")") or ""), Color3.fromRGB(190, 200, 216))
+			end
 		end
 
 		task.wait(0.25)
