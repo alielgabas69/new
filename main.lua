@@ -7,20 +7,12 @@ pcall(function()
 	local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 	local playerGui = player:WaitForChild("PlayerGui")
 
-	if _G.SandHubState then
-		pcall(function()
-			_G.SandHubState.active = false
-			_G.SandHubState.autoSell = false
-			_G.SandHubState.autoUpgrade = false
-			_G.SandHubState.autoRebirth = false
-			_G.SandHubState.wasFull = false
-			_G.SandHubState.returnCFrame = nil
-		end)
-	end
+	local sessionId = tostring(os.clock()) .. "_" .. tostring(math.random(1000, 9999))
+	_G.SandHubSession = sessionId
 
 	pcall(function()
 		for _, item in ipairs(playerGui:GetChildren()) do
-			if item.Name == "SandHubUI" then
+			if string.find(item.Name, "SandHubUI", 1, true) then
 				item:Destroy()
 			end
 		end
@@ -37,13 +29,12 @@ pcall(function()
 		minShovelCost = nil,
 		active = true,
 	}
-	_G.SandHubState = state
 
 	local UPGRADE_INDICES = { 184, 197, 170, 162, 145, 48, 136, 52, 241, 120, 12, 76, 104 }
 	local SELL_INDICES = { 26, 161, 146, 119, 190, 187, 240, 87, 135, 50, 169, 132, 53 }
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "SandHubUI"
+	screenGui.Name = "SandHubUI_" .. sessionId
 	screenGui.Enabled = true
 	screenGui.ResetOnSpawn = false
 	screenGui.DisplayOrder = 999999
@@ -163,7 +154,7 @@ pcall(function()
 	statusLabel.Parent = body
 
 	local function setStatus(msg, color)
-		if statusLabel and statusLabel.Parent and state.active then
+		if statusLabel and statusLabel.Parent and state.active and _G.SandHubSession == sessionId then
 			statusLabel.Text = "Status: " .. tostring(msg)
 			statusLabel.TextColor3 = color or Color3.fromRGB(190, 200, 216)
 		end
@@ -446,3 +437,109 @@ pcall(function()
 			local attr = item:GetAttribute(attrName)
 			if tonumber(attr) and tonumber(attr) > 0 then
 				return tonumber(attr)
+			end
+		end
+		for _, desc in ipairs(item:GetDescendants()) do
+			if desc:IsA("NumberValue") or desc:IsA("IntValue") then
+				local n = string.lower(desc.Name)
+				if (string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount")) and tonumber(desc.Value) and tonumber(desc.Value) > 0 then
+					return tonumber(desc.Value)
+				end
+			elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local n = string.lower(desc.Name)
+				if string.find(n, "price") or string.find(n, "cost") or string.find(n, "coin") or string.find(n, "amount") then
+					local val = parseNumber(desc.Text)
+					if val and val > 0 then
+						return val
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function getLowestUnownedFolderPrice(folderName)
+		local folder = ReplicatedStorage:FindFirstChild(folderName)
+		if not folder then
+			return nil
+		end
+		local ownedNames = {}
+		for _, container in ipairs({ player.Character, player:FindFirstChildOfClass("Backpack") }) do
+			if container then
+				for _, obj in ipairs(container:GetChildren()) do
+					ownedNames[string.lower(obj.Name)] = true
+				end
+			end
+		end
+		local lowestUnowned, foundAnyPrice = nil, false
+		for _, item in ipairs(folder:GetChildren()) do
+			local price = getItemPrice(item)
+			if price and price > 0 then
+				foundAnyPrice = true
+				if not ownedNames[string.lower(item.Name)] and (not lowestUnowned or price < lowestUnowned) then
+					lowestUnowned = price
+				end
+			end
+		end
+		return foundAnyPrice and lowestUnowned or nil
+	end
+
+	local function isBuyButtonEquipped(buyBtn)
+		if not buyBtn then
+			return false
+		end
+		if (buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton")) and string.find(string.lower(buyBtn.Text), "equip") then
+			return true
+		end
+		for _, desc in ipairs(buyBtn:GetDescendants()) do
+			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.find(string.lower(desc.Text), "equip") then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function getUpgradeCost(buyBtn)
+		if not buyBtn or isBuyButtonEquipped(buyBtn) then
+			return nil
+		end
+		for _, name in ipairs({ "Amount", "Coins", "Price", "Cost" }) do
+			local named = buyBtn:FindFirstChild(name, true)
+			if named and (named:IsA("TextLabel") or named:IsA("TextButton")) then
+				local n = parseNumber(named.Text)
+				if n and n > 0 then
+					return n
+				end
+			end
+		end
+		if buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton") then
+			local n = parseNumber(buyBtn.Text)
+			if n and n > 0 then
+				return n
+			end
+		end
+		for _, desc in ipairs(buyBtn:GetDescendants()) do
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local n = parseNumber(desc.Text)
+				if n and n > 0 then
+					return n
+				end
+			end
+		end
+		return nil
+	end
+
+	local function getShopSnapshot(upgradeShop, buyBtn)
+		local parts = {}
+		if buyBtn then
+			if buyBtn:IsA("TextLabel") or buyBtn:IsA("TextButton") then
+				table.insert(parts, tostring(buyBtn.Text))
+			end
+			for _, desc in ipairs(buyBtn:GetDescendants()) do
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					table.insert(parts, tostring(desc.Text))
+				end
+			end
+		end
+		if upgradeShop then
+			for _, desc in ipairs(upgradeShop
