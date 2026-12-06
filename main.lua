@@ -1,12 +1,8 @@
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
-
-local VirtualInputManager = nil
-pcall(function()
-	VirtualInputManager = game:GetService("VirtualInputManager")
-end)
 
 local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local playerGui = player:WaitForChild("PlayerGui")
@@ -127,7 +123,7 @@ local statusLbl = Instance.new("TextLabel")
 statusLbl.Size = UDim2.new(1, -20, 0, 20)
 statusLbl.Position = UDim2.fromOffset(10, 4)
 statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: v5 Ready"
+statusLbl.Text = "Status: v6 Ready"
 statusLbl.TextColor3 = Color3.fromRGB(140, 220, 170)
 statusLbl.Font = Enum.Font.GothamMedium
 statusLbl.TextSize = 12
@@ -151,7 +147,8 @@ local function makeToggle(label, y, flag)
 	btn.TextSize = 13
 	btn.Parent = body
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-	btn.MouseButton1Click:Connect(function()
+
+	local function toggleState()
 		hub[flag] = not hub[flag]
 		if flag == "autoSell" and not hub.autoSell then
 			hub.wasFull = false
@@ -162,7 +159,11 @@ local function makeToggle(label, y, flag)
 		end
 		btn.Text = label .. (hub[flag] and ": ON" or ": OFF")
 		btn.BackgroundColor3 = hub[flag] and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-	end)
+		setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Active" or "Idle")
+	end
+
+	btn.MouseButton1Click:Connect(toggleState)
+	btn.Activated:Connect(toggleState)
 end
 
 makeToggle("Auto Sell", 28, "autoSell")
@@ -216,47 +217,55 @@ local function parseNum(str)
 	if type(str) ~= "string" then
 		return nil
 	end
+	local lower = str:lower()
+	local mult = 1
+	if lower:find("k") then
+		mult = 1e3
+	elseif lower:find("m") then
+		mult = 1e6
+	elseif lower:find("b") then
+		mult = 1e9
+	end
 	local clean = string.gsub(str, "[^%d%.]", "")
-	return tonumber(clean)
+	local num = tonumber(clean)
+	return num and (num * mult) or nil
 end
 
 local function getCoins()
-	for _, rootGui in ipairs({ playerGui, StarterGui }) do
-		for _, desc in ipairs(rootGui:GetDescendants()) do
-			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and (desc.Name:lower():find("coin") or (desc.Parent and desc.Parent.Name:lower():find("coin"))) then
-				local val = parseNum(desc.Text)
-				if val then
-					return val
-				end
-			end
-		end
-	end
 	local ls = player:FindFirstChild("leaderstats")
 	if ls then
 		for _, stat in ipairs(ls:GetChildren()) do
-			if stat:IsA("ValueBase") and (stat.Name:lower():find("coin") or stat.Name:lower():find("cash") or stat.Name:lower():find("sand")) then
+			if stat:IsA("ValueBase") then
+				local n = stat.Name:lower()
+				if n:find("coin") or n:find("cash") or n:find("money") or n:find("sand") or n:find("gem") then
+					local v = tonumber(stat.Value)
+					if v then
+						return v
+					end
+				end
+			end
+		end
+		for _, stat in ipairs(ls:GetChildren()) do
+			if stat:IsA("ValueBase") and tonumber(stat.Value) then
 				return tonumber(stat.Value)
 			end
 		end
 	end
-	return nil
-end
-
-local function getNeededRebirth()
 	for _, rootGui in ipairs({ playerGui, StarterGui }) do
-		local rb = rootGui:FindFirstChild("Rebirth", true)
-		if rb then
-			for _, desc in ipairs(rb:GetDescendants()) do
-				if desc:IsA("ValueBase") and tonumber(desc.Value) then
-					return tonumber(desc.Value)
-				end
-				if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and parseNum(desc.Text) then
-					return parseNum(desc.Text)
+		for _, desc in ipairs(rootGui:GetDescendants()) do
+			if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
+				local n = desc.Name:lower()
+				local pn = desc.Parent and desc.Parent.Name:lower() or ""
+				if n:find("coin") or n:find("cash") or pn:find("coin") or pn:find("cash") then
+					local val = parseNum(desc.Text)
+					if val then
+						return val
+					end
 				end
 			end
 		end
 	end
-	return nil
+	return 0
 end
 
 local function pressButton(obj)
@@ -285,19 +294,6 @@ local function pressButton(obj)
 			end
 		end
 	end
-	if btn:IsA("GuiObject") and VirtualInputManager then
-		local p = btn.AbsolutePosition
-		local s = btn.AbsoluteSize
-		if s.X > 0 and s.Y > 0 then
-			local x = p.X + s.X * 0.5
-			local y = p.Y + s.Y * 0.5
-			pcall(function()
-				VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
-				task.wait(0.05)
-				VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
-			end)
-		end
-	end
 	return true
 end
 
@@ -318,12 +314,9 @@ local function teleportTo(cf)
 	hrp.Anchored = true
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.AssemblyAngularVelocity = Vector3.zero
-	hrp.CFrame = cf + Vector3.new(0, 1.5, 0)
+	hrp.CFrame = cf + Vector3.new(0, 2, 0)
 	task.wait(0.15)
 	hrp.Anchored = false
-	if hum then
-		hum:MoveTo(hrp.Position + Vector3.new(0.4, 0, 0))
-	end
 end
 
 local function getPartCF(inst, offsetY)
@@ -335,7 +328,10 @@ local function getPartCF(inst, offsetY)
 		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5 + offsetY, 0)
 	end
 	if inst:IsA("Model") then
-		return inst:GetPivot() + Vector3.new(0, offsetY, 0)
+		local ok, piv = pcall(function() return inst:GetPivot() end)
+		if ok and piv then
+			return piv + Vector3.new(0, offsetY, 0)
+		end
 	end
 	return nil
 end
@@ -358,9 +354,11 @@ end
 local function getSellCF(pos)
 	local found = {}
 	for _, desc in ipairs(workspace:GetDescendants()) do
-		local n = desc.Name:lower()
-		if (n:find("sell") or n:find("shopbase")) and (desc:IsA("BasePart") or desc:IsA("Model")) then
-			table.insert(found, desc)
+		if desc:IsA("BasePart") or desc:IsA("Model") then
+			local n = desc.Name:lower()
+			if n:find("sell") or n:find("shopbase") then
+				table.insert(found, desc)
+			end
 		end
 	end
 	return findNearestCF(found, pos)
@@ -369,9 +367,11 @@ end
 local function getUpgradeCF(pos)
 	local found = {}
 	for _, desc in ipairs(workspace:GetDescendants()) do
-		local n = desc.Name:lower()
-		if n:find("upgrade") and (desc:IsA("BasePart") or desc:IsA("Model")) then
-			table.insert(found, desc)
+		if desc:IsA("BasePart") or desc:IsA("Model") then
+			local n = desc.Name:lower()
+			if n:find("upgrade") or n:find("shop") then
+				table.insert(found, desc)
+			end
 		end
 	end
 	return findNearestCF(found, pos)
@@ -379,8 +379,17 @@ end
 
 local function isBackpackFull()
 	for _, desc in ipairs(playerGui:GetDescendants()) do
-		if desc:IsA("GuiObject") and desc.Name:lower():find("full") and desc.Visible then
-			return true
+		if desc:IsA("GuiObject") and desc.Visible then
+			local n = desc.Name:lower()
+			if n:find("full") or n:find("max") then
+				return true
+			end
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local t = desc.Text:lower()
+				if t:find("full") or t:find("max capacity") or t:find("100%") then
+					return true
+				end
+			end
 		end
 	end
 	return false
@@ -388,7 +397,7 @@ end
 
 local function findCategoryGui()
 	for _, desc in ipairs(playerGui:GetDescendants()) do
-		if desc:IsA("GuiObject") and desc.Name:lower():find("category") and desc.Visible then
+		if desc:IsA("GuiObject") and desc.Visible and desc.Name:lower():find("category") then
 			return desc
 		end
 	end
@@ -397,8 +406,9 @@ end
 
 local function findShopGui()
 	for _, desc in ipairs(playerGui:GetDescendants()) do
-		if desc:IsA("GuiObject") and desc.Name:lower():find("upgradesho") or (desc:IsA("GuiObject") and desc.Name:lower():find("shop") and desc.Visible and not desc.Name:lower():find("category")) then
-			if desc.Visible then
+		if desc:IsA("GuiObject") and desc.Visible then
+			local n = desc.Name:lower()
+			if n:find("upgradesho") or (n:find("shop") and not n:find("category")) then
 				return desc
 			end
 		end
@@ -413,7 +423,7 @@ local function getCategoryBtn(cat)
 	end
 	local candidates = (cat == "Shovel") and { "shovel", "tools", "tool" } or { "backpack", "bag" }
 	for _, desc in ipairs(catGui:GetDescendants()) do
-		if desc:IsA("GuiButton") or desc:IsA("TextButton") or desc:IsA("ImageButton") then
+		if desc:IsA("GuiButton") then
 			local dn = desc.Name:lower()
 			for _, key in ipairs(candidates) do
 				if dn:find(key) then
@@ -456,11 +466,7 @@ local function getItemCost(buyBtn)
 			end
 		end
 	end
-	local baseNum = parseNum(directTxt)
-	if baseNum and baseNum > 0 then
-		return baseNum
-	end
-	return nil
+	return parseNum(directTxt)
 end
 
 local function snapshotShop(shop, buyBtn)
@@ -487,7 +493,7 @@ local function scanShop(shop, buyBtn, dirBtn)
 			if not lowest or cost < lowest then
 				lowest = cost
 			end
-			if coins and coins >= cost and buyBtn.Visible then
+			if coins >= cost and buyBtn.Visible then
 				setStatus("Buying (" .. tostring(cost) .. ")")
 				task.wait(0.25)
 				pressButton(buyBtn)
@@ -527,7 +533,7 @@ local function closeOpenShops()
 		if desc:IsA("GuiButton") and desc.Visible then
 			local n = desc.Name:lower()
 			local t = (desc:IsA("TextButton") and desc.Text:lower()) or ""
-			if (n:find("close") or n:find("back") or t == "x") and desc:FindFirstAncestorWhichIsA("GuiObject") then
+			if n:find("close") or n:find("back") or t == "x" then
 				local anc = desc:FindFirstAncestorWhichIsA("GuiObject")
 				if anc and (anc.Name:lower():find("shop") or anc.Name:lower():find("category")) then
 					pressButton(desc)
@@ -573,7 +579,7 @@ task.spawn(function()
 						setStatus("Selling")
 						teleportTo(scf)
 					else
-						setStatus("No Sell Zone")
+						setStatus("No Sell Spot")
 						hub.busy = false
 					end
 				elseif not full and hub.wasFull then
@@ -585,6 +591,8 @@ task.spawn(function()
 					end
 					task.wait(0.3)
 					hub.busy = false
+				elseif not hub.busy then
+					setStatus("Auto Sell Ready")
 				end
 			end
 
@@ -596,7 +604,7 @@ task.spawn(function()
 					local prevCF = hrp.CFrame + Vector3.new(0, 2, 0)
 					local hcf = getUpgradeCF(hrp.Position)
 					if hcf then
-						setStatus("Going Hut -> " .. cat)
+						setStatus("Going Shop -> " .. cat)
 						teleportTo(hcf)
 						task.wait(0.7)
 						local catBtn = getCategoryBtn(cat)
@@ -630,28 +638,26 @@ task.spawn(function()
 						teleportTo(prevCF)
 						task.wait(0.4)
 					else
-						setStatus("No Upgrade Hut")
+						setStatus("No Upgrade Spot")
 					end
 					hub.busy = false
+				elseif not hub.busy then
+					setStatus("Waiting Coins")
 				end
 			end
 
 			if hub.autoRebirth and not hub.busy then
-				local coins = getCoins()
-				local need = getNeededRebirth()
-				if coins and need and need > 0 and coins >= need then
-					for _, desc in ipairs(playerGui:GetDescendants()) do
-						if desc:IsA("GuiButton") and desc.Visible and desc.Name:lower():find("rebirth") then
-							pressButton(desc)
-							task.wait(0.25)
-							break
-						end
+				for _, desc in ipairs(playerGui:GetDescendants()) do
+					if desc:IsA("GuiButton") and desc.Visible and desc.Name:lower():find("rebirth") then
+						pressButton(desc)
+						task.wait(0.25)
+						break
 					end
 				end
 			end
 
-			if not hub.busy then
-				setStatus((hub.autoSell or hub.autoUpgrade or hub.autoRebirth) and "Active" or "Idle")
+			if not hub.busy and not hub.autoSell and not hub.autoUpgrade and not hub.autoRebirth then
+				setStatus("Idle")
 			end
 		end)
 		task.wait(0.25)
