@@ -364,39 +364,62 @@ local function triggerGuiButton(object)
 		end
 	end
 
-	if not button then
+	if not button or not isVisibleGui(button) then
 		return false
 	end
 
+	-- First try executor signal/Roblox activation methods.
 	local attempted = false
-
-	-- Try standard Roblox GuiButton activation first.
-	local activateOk = pcall(function()
+	pcall(function()
 		button:Activate()
+		attempted = true
 	end)
-	attempted = attempted or activateOk
 
-	-- Do not return early if Activate errors. Some executor/game
-	-- combinations expose the click signals but reject Activate().
 	if typeof(firesignal) == "function" then
-		local activatedOk = pcall(function()
+		pcall(function()
 			firesignal(button.Activated)
+			attempted = true
 		end)
-		attempted = attempted or activatedOk
-
 		if button:IsA("TextButton") or button:IsA("ImageButton") then
-			local clickOk = pcall(function()
+			pcall(function()
 				firesignal(button.MouseButton1Click)
+				attempted = true
 			end)
-			attempted = attempted or clickOk
 		end
 	end
 
-	-- This only reports that at least one activation method was callable.
-	-- The caller must still verify that the expected panel actually opened.
+	-- Some mobile-style shop buttons do not respond to Activate() or
+	-- manually fired signals. Send a real mouse press at the center of
+	-- the visible button as a final fallback (important for category tiles).
+	local centerX = button.AbsolutePosition.X + (button.AbsoluteSize.X / 2)
+	local centerY = button.AbsolutePosition.Y + (button.AbsoluteSize.Y / 2)
+	local physicalClickSent = false
+	pcall(function()
+		local virtualInput = game:GetService("VirtualInputManager")
+		virtualInput:SendMouseButtonEvent(centerX, centerY, 0, true, game, 1)
+		task.wait(0.05)
+		virtualInput:SendMouseButtonEvent(centerX, centerY, 0, false, game, 1)
+		physicalClickSent = true
+		attempted = true
+	end)
+
+	-- Dex++ may expose VirtualUser even when VirtualInputManager is blocked.
+	if not physicalClickSent then
+		pcall(function()
+			local camera = workspace.CurrentCamera
+			if not camera then return end
+			local virtualUser = game:GetService("VirtualUser")
+			virtualUser:CaptureController()
+			virtualUser:Button1Down(Vector2.new(centerX, centerY), camera.CFrame)
+			task.wait(0.05)
+			virtualUser:Button1Up(Vector2.new(centerX, centerY), camera.CFrame)
+			physicalClickSent = true
+			attempted = true
+		end)
+	end
+
 	return attempted
 end
-
 -- Character and movement helpers
 
 local function getRootPart()
@@ -666,8 +689,8 @@ local function findCategoryButton(category, categoryFrame)
 		and {"tools", "tool", "shovel", "shovels"}
 		or {"backpacks", "backpack"}
 
-	local exact
-	local partial
+	local exact, exactArea
+	local partial, partialArea
 
 	for _, object in ipairs(categoryFrame:GetDescendants()) do
 		if object:IsA("GuiButton") and isVisibleGui(object) then
@@ -684,22 +707,34 @@ local function findCategoryButton(category, categoryFrame)
 				end
 			end
 
+			local isExact = false
+			local isPartial = false
 			for _, candidate in ipairs(candidates) do
 				for _, label in ipairs(wanted) do
 					if candidate == label then
-						exact = exact or object
-					elseif candidate ~= ""
-						and string.find(candidate, label, 1, true) then
-						partial = partial or object
+						isExact = true
+					elseif candidate ~= "" and string.find(candidate, label, 1, true) then
+						isPartial = true
 					end
 				end
+			end
+
+			-- Prefer the largest matching GuiButton. In this game's category
+			-- tiles, the outer ImageButton is the actual clickable surface;
+			-- smaller nested text/icon buttons can otherwise steal the match.
+			local area = object.AbsoluteSize.X * object.AbsoluteSize.Y
+			if isExact and (not exactArea or area > exactArea) then
+				exact = object
+				exactArea = area
+			elseif isPartial and (not partialArea or area > partialArea) then
+				partial = object
+				partialArea = area
 			end
 		end
 	end
 
 	return exact or partial
 end
-
 local function findBuyButton(shop)
 	if not shop then
 		return nil
@@ -1406,13 +1441,15 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 			categoryFrame = getCategoryFrame()
 			shop = getUpgradeShopGui()
 
-			local exactShop = playerGui:FindFirstChild("Gui")
-				and playerGui.Gui:FindFirstChild("UpgradeShop")
+			local exactGui = playerGui:FindFirstChild("Gui")
+			local exactShop = exactGui and exactGui:FindFirstChild("UpgradeShop")
 			local selectedName = exactShop and exactShop:FindFirstChild("ItemName")
 			local buyContainer = exactShop and exactShop:FindFirstChild("Buy")
-			local itemPanelVisible = shop and isVisibleGui(shop)
-				and ((selectedName and isVisibleGui(selectedName))
-					or (buyContainer and isVisibleGui(buyContainer)))
+			local buyPrice = buyContainer and buyContainer:FindFirstChild("Coins")
+			local itemNameVisible = selectedName and isVisibleGui(selectedName)
+			local buyPriceVisible = buyPrice and isVisibleGui(buyPrice)
+			local itemPanelVisible = exactShop and isVisibleGui(exactShop)
+				and (itemNameVisible or buyPriceVisible)
 			if itemPanelVisible then
 				opened = true
 				break
