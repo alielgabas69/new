@@ -663,7 +663,7 @@ local function findCategoryButton(category, categoryFrame)
 
 			for _, child in ipairs(object:GetDescendants()) do
 				if child:IsA("TextLabel") or child:IsA("TextButton") then
-					table.insert(candidates, normalizeUiText(child.Text))
+					table.insert(candidates, #candidates + 1, normalizeUiText(child.Text))
 				end
 			end
 
@@ -934,7 +934,7 @@ local function snapshotShopState(shop)
 		for _, object in ipairs(shop:GetDescendants()) do
 			if (object:IsA("TextLabel") or object:IsA("TextButton"))
 				and isVisibleGui(object) then
-				table.insert(values, object.Name .. ":" .. tostring(object.Text))
+				table.insert(values, #values + 1, object.Name .. ":" .. tostring(object.Text))
 			end
 		end
 	end
