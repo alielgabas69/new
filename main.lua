@@ -65,6 +65,7 @@ local runtime = {
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
+	ownedCache = {},
 	connections = {},
 }
 
@@ -86,11 +87,12 @@ local function cleanupConnections()
 	table.clear(runtime.connections)
 end
 
--- Remote references
+-- Remotes
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
+local getStatsRemote = eventsFolder and eventsFolder:FindFirstChild("GetStats")
 
 -- UI
 
@@ -102,7 +104,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(245, 216)
+mainFrame.Size = UDim2.fromOffset(255, 216)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -114,10 +116,10 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB (REMOTES)"
+titleBar.Text = "SAND AUTO HUB v2"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
-titleBar.TextSize = 12
+titleBar.TextSize = 13
 titleBar.TextXAlignment = Enum.TextXAlignment.Left
 titleBar.Active = true
 titleBar.ZIndex = 3
@@ -226,8 +228,8 @@ trackConnection(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
-		and UDim2.fromOffset(245, 34)
-		or UDim2.fromOffset(245, 216)
+		and UDim2.fromOffset(255, 34)
+		or UDim2.fromOffset(255, 216)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
@@ -240,7 +242,7 @@ trackConnection(closeBtn.MouseButton1Click:Connect(function()
 	screenGui:Destroy()
 end))
 
--- Dragging with proper cleanup
+-- Dragging
 do
 	local dragging = false
 	local dragStart
@@ -299,6 +301,31 @@ local function parseNumber(raw)
 	return number * (multipliers[suffix] or 1)
 end
 
+local function syncOwnedFromStats()
+	if not getStatsRemote or not getStatsRemote:IsA("RemoteFunction") then
+		return
+	end
+
+	local ok, stats = pcall(function()
+		return table.pack(getStatsRemote:InvokeServer())
+	end)
+
+	if ok and stats then
+		for i = 1, stats.n do
+			local val = stats[i]
+			if type(val) == "table" then
+				for _, item in pairs(val) do
+					if type(item) == "string" then
+						runtime.ownedCache[string.lower(item)] = true
+					end
+				end
+			elseif type(val) == "string" and val ~= "" then
+				runtime.ownedCache[string.lower(val)] = true
+			end
+		end
+	end
+end
+
 local function getPlayerCoins()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
@@ -347,15 +374,56 @@ local function isBackpackFull()
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
--- Remote action handlers
+-- Movement & Sell
 
-local function fireAreaSell()
+local function teleportNear(cf)
+	local char = player.Character
+	local root = getRootPart()
+	if not char or not root or not cf then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.PlatformStand = false
+		hum.Sit = false
+	end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = cf + Vector3.new(0, 4, 0)
+end
+
+local function findSellHutCFrame(originPos)
+	local bestCf
+	local bestDist = math.huge
+	for _, child in ipairs(workspace:GetChildren()) do
+		if string.find(string.lower(child.Name), "sell", 1, true) then
+			local cf
+			if child:IsA("BasePart") then
+				cf = child.CFrame
+			elseif child:IsA("Model") then
+				local ok, pivot = pcall(function() return child:GetPivot() end)
+				if ok then cf = pivot end
+			end
+			if cf then
+				local dist = (cf.Position - originPos).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestCf = cf
+				end
+			end
+		end
+	end
+	return bestCf
+end
+
+local function performAutoSell()
 	if not areaSellRemote then
-		return false, "Events.AreaSell not found"
+		return false, "AreaSell remote missing"
 	end
 
 	local root = getRootPart()
-	local ok, err = pcall(function()
+	local oldCf = root and root.CFrame
+
+	-- Try firing AreaSell in current location first
+	pcall(function()
 		if areaSellRemote:IsA("RemoteEvent") then
 			areaSellRemote:FireServer()
 		elseif areaSellRemote:IsA("RemoteFunction") then
@@ -363,20 +431,37 @@ local function fireAreaSell()
 		end
 	end)
 
-	-- Fallback with position if a zero-arg call is ignored
-	if not ok and root then
-		ok, err = pcall(function()
-			areaSellRemote:FireServer(root.Position)
-		end)
+	task.wait(0.25)
+
+	-- If still full, move to SellHut area and fire AreaSell
+	if isBackpackFull() and root then
+		local hutCf = findSellHutCFrame(root.Position)
+		if hutCf then
+			setStatus("Moving to Sell area...")
+			teleportNear(hutCf)
+			task.wait(0.25)
+			pcall(function()
+				if areaSellRemote:IsA("RemoteEvent") then
+					areaSellRemote:FireServer()
+				elseif areaSellRemote:IsA("RemoteFunction") then
+					areaSellRemote:InvokeServer()
+				end
+			end)
+			task.wait(0.25)
+			if oldCf then
+				teleportNear(oldCf)
+			end
+		end
 	end
 
-	return ok, err
+	return true, "AreaSell fired"
 end
+
+-- Digging (low-lag target lookup)
 
 local function getEquippedDigRemote()
 	local char = player.Character
 	if not char then return nil, nil end
-
 	for _, child in ipairs(char:GetChildren()) do
 		if child:IsA("Tool") then
 			local remoteClick = child:FindFirstChild("RemoteClick", true)
@@ -385,60 +470,68 @@ local function getEquippedDigRemote()
 			end
 		end
 	end
-
 	return nil, nil
 end
 
-local function getNilInstance(name, debugId)
-	if typeof(getnilinstances) ~= "function" then
-		return nil
-	end
-	local found
-	pcall(function()
-		for _, obj in ipairs(getnilinstances()) do
-			if obj.Name == name and tostring(obj:GetDebugId()) == tostring(debugId) then
-				found = obj
-				break
-			end
-		end
-	end)
-	return found
-end
-
-local function findNearestDigTarget(rootPos)
+local function findNearbyDigPart(rootPos)
 	local bestPart
-	local bestDist = 45
+	local bestDist = 35
 
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("BasePart") and obj.Anchored then
-			local n = string.lower(obj.Name)
-			if string.find(n, "sand", 1, true)
-				or string.find(n, "dig", 1, true)
-				or string.find(n, "pile", 1, true)
-				or string.find(n, "mound", 1, true) then
-				local dist = (obj.Position - rootPos).Magnitude
-				if dist < bestDist then
-					bestDist = dist
-					bestPart = obj
+	-- Check top-level and 1-level-deep workspace children first to avoid heavy GetDescendants() lag
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj:IsA("BasePart") then
+			local dist = (obj.Position - rootPos).Magnitude
+			if dist < bestDist and (
+				string.find(string.lower(obj.Name), "sand", 1, true)
+				or string.find(string.lower(obj.Name), "dig", 1, true)
+				or obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
+			) then
+				bestDist = dist
+				bestPart = obj
+			end
+		elseif obj:IsA("Folder") or obj:IsA("Model") then
+			for _, sub in ipairs(obj:GetChildren()) do
+				if sub:IsA("BasePart") then
+					local dist = (sub.Position - rootPos).Magnitude
+					if dist < bestDist and (
+						string.find(string.lower(sub.Name), "sand", 1, true)
+						or string.find(string.lower(sub.Name), "dig", 1, true)
+						or sub.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
+					) then
+						bestDist = dist
+						bestPart = sub
+					end
 				end
 			end
 		end
 	end
 
+	-- Fallback to getnilinstances() if parts are streamed/nil-parented
+	if not bestPart and typeof(getnilinstances) == "function" then
+		pcall(function()
+			for _, obj in ipairs(getnilinstances()) do
+				if obj:IsA("BasePart") and obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+					local dist = (obj.Position - rootPos).Magnitude
+					if dist < bestDist then
+						bestDist = dist
+						bestPart = obj
+					end
+				end
+			end
+		end)
+	end
+
 	return bestPart
 end
 
-local function fireDigOnce()
-	local tool, remoteClick = getEquippedDigRemote()
-	if not tool or not remoteClick then
-		return false, "No equipped tool with RemoteClick"
+local function performAutoDig()
+	local _, remoteClick = getEquippedDigRemote()
+	if not remoteClick then
+		return false, "Equip a tool with RemoteClick"
 	end
 
 	local root = getRootPart()
-	local target = root and findNearestDigTarget(root.Position)
-	if not target then
-		target = getNilInstance("2149, 3.5, -239", "1_10858703")
-	end
+	local target = root and findNearbyDigPart(root.Position)
 
 	local ok, err = pcall(function()
 		if remoteClick:IsA("RemoteEvent") then
@@ -459,7 +552,7 @@ local function fireDigOnce()
 	return ok, err
 end
 
--- Item catalog for remote upgrade checks
+-- Upgrades (using CheckIfOwned(itemName) + Checkout)
 
 local TOOL_CATALOG = {
 	{ name = "Spade", price = 100 },
@@ -548,49 +641,31 @@ local BACKPACK_CATALOG = {
 	{ name = "Rainbow Rock", price = 100000000000 },
 }
 
-local function queryOwned(category, itemName)
-	if not checkIfOwnedRemote then
-		return nil
+local function isItemOwned(itemName)
+	local key = string.lower(itemName)
+	if runtime.ownedCache[key] == true then
+		return true
 	end
 
-	local result
-	local ok = pcall(function()
-		if checkIfOwnedRemote:IsA("RemoteFunction") then
-			result = checkIfOwnedRemote:InvokeServer(category, itemName)
-			if result == nil then
-				result = checkIfOwnedRemote:InvokeServer(itemName)
-			end
-		elseif checkIfOwnedRemote:IsA("RemoteEvent") then
-			checkIfOwnedRemote:FireServer(category, itemName)
+	if checkIfOwnedRemote and checkIfOwnedRemote:IsA("RemoteFunction") then
+		local ok, res = pcall(function()
+			return checkIfOwnedRemote:InvokeServer(itemName)
+		end)
+		if ok and res == true then
+			runtime.ownedCache[key] = true
+			return true
 		end
-	end)
-
-	if ok and type(result) == "boolean" then
-		return result
 	end
-	return nil
+
+	return false
 end
 
-local function fireCheckout(category, itemName)
-	if not checkoutRemote then
-		return false, "Events.Checkout not found"
-	end
-
-	local ok, err = pcall(function()
-		if checkoutRemote:IsA("RemoteEvent") then
-			checkoutRemote:FireServer(category, itemName)
-		elseif checkoutRemote:IsA("RemoteFunction") then
-			checkoutRemote:InvokeServer(category, itemName)
-		end
-	end)
-
-	return ok, err
-end
-
-local function tryRemoteUpgrade(coins)
+local function tryUpgrade(coins)
 	if not checkoutRemote then
 		return false, "Checkout remote missing"
 	end
+
+	syncOwnedFromStats()
 
 	local candidates = {}
 	for _, item in ipairs(TOOL_CATALOG) do
@@ -609,21 +684,30 @@ local function tryRemoteUpgrade(coins)
 	end)
 
 	for _, entry in ipairs(candidates) do
-		local owned = queryOwned(entry.category, entry.name)
-		if owned ~= true then
-			local ok = fireCheckout(entry.category, entry.name)
+		if not isItemOwned(entry.name) then
+			setStatus("Checking/Buying: " .. entry.name)
+			local ok = pcall(function()
+				if checkoutRemote:IsA("RemoteEvent") then
+					checkoutRemote:FireServer(entry.name)
+				elseif checkoutRemote:IsA("RemoteFunction") then
+					checkoutRemote:InvokeServer(entry.name)
+				end
+			end)
 			if ok then
-				return true, "Checkout fired: " .. entry.name
+				runtime.ownedCache[string.lower(entry.name)] = true
+				return true, "Bought: " .. entry.name
 			end
 		end
 	end
 
-	return false, "No unowned affordable upgrade found"
+	return false, "No affordable unowned item"
 end
 
 -- Main loop
 
 task.spawn(function()
+	syncOwnedFromStats()
+
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
 			local now = os.clock()
@@ -634,13 +718,13 @@ task.spawn(function()
 			end
 
 			if runtime.autoDig and now >= runtime.digCooldownUntil then
-				runtime.phase = "remote dig"
-				local dug, digErr = fireDigOnce()
+				runtime.phase = "dig"
+				local dug, digErr = performAutoDig()
 				if dug then
-					setStatus("Digging (RemoteClick)")
-					runtime.digCooldownUntil = now + 0.25
+					setStatus("Digging")
+					runtime.digCooldownUntil = now + 0.35
 				else
-					setStatus("Dig issue: " .. tostring(digErr))
+					setStatus("Dig: " .. tostring(digErr))
 					runtime.digCooldownUntil = now + 1
 				end
 			end
@@ -648,15 +732,10 @@ task.spawn(function()
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
-					runtime.phase = "remote sell"
-					local sold, sellErr = fireAreaSell()
-					if sold then
-						setStatus("Sold via AreaSell")
-						runtime.sellCooldownUntil = now + 1.5
-					else
-						setStatus("Sell failed: " .. tostring(sellErr))
-						runtime.sellCooldownUntil = now + 2
-					end
+					runtime.phase = "sell"
+					local _, msg = performAutoSell()
+					setStatus(msg)
+					runtime.sellCooldownUntil = now + 2
 					runtime.busy = false
 				else
 					setStatus("Auto Sell: Ready")
@@ -665,15 +744,15 @@ task.spawn(function()
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
-				runtime.phase = "remote upgrade"
+				runtime.phase = "upgrade"
 				local coins = getPlayerCoins()
 				if coins == nil then
 					setStatus("Cannot read coins")
 					runtime.upgradeCooldownUntil = now + 2
 				else
-					local bought, msg = tryRemoteUpgrade(coins)
+					local bought, msg = tryUpgrade(coins)
 					setStatus(msg)
-					runtime.upgradeCooldownUntil = bought and (now + 1) or (now + 3)
+					runtime.upgradeCooldownUntil = bought and (now + 1) or (now + 4)
 				end
 				runtime.busy = false
 			end
@@ -688,7 +767,7 @@ task.spawn(function()
 			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
 		end
 
-		task.wait(0.15)
+		task.wait(0.2)
 	end
 
 	cleanupConnections()
