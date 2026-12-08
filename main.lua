@@ -309,46 +309,56 @@ local function getMainGui()
 end
 
 local function getPlayerCoins()
-	local gui = getMainGui()
+	-- User-confirmed balance location: StarterGui.Gui.Buttons.Coins
+	local starterGuiRoot = StarterGui:FindFirstChild("Gui")
+	local starterButtons = starterGuiRoot and starterGuiRoot:FindFirstChild("Buttons")
+	local starterCoins = starterButtons and starterButtons:FindFirstChild("Coins")
 
-	if gui then
-		local buttons = gui:FindFirstChild("Buttons")
-		local coinsNode = buttons and buttons:FindFirstChild("Coins")
+	local function readCoinsNode(node)
+		if not node then
+			return nil
+		end
 
-		if coinsNode then
-			if coinsNode:IsA("TextLabel") or coinsNode:IsA("TextButton") then
-				if coinsNode.Visible then
-					local number = parseNumber(coinsNode.Text)
-					if number then
-						return number
-					end
-				end
+		if node:IsA("TextLabel") or node:IsA("TextButton") then
+			local value = parseNumber(node.Text)
+			if value then
+				return value
 			end
+		end
 
-			for _, descendant in ipairs(coinsNode:GetDescendants()) do
-				if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-					if descendant.Visible then
-						local number = parseNumber(descendant.Text)
-						if number then
-							return number
-						end
-					end
+		for _, descendant in ipairs(node:GetDescendants()) do
+			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+				local value = parseNumber(descendant.Text)
+				if value then
+					return value
 				end
 			end
 		end
+
+		return nil
+	end
+
+	local balance = readCoinsNode(starterCoins)
+	if balance ~= nil then
+		return balance
+	end
+
+	-- Fallback to the live PlayerGui copy if StarterGui has no readable text.
+	local playerGuiRoot = playerGui:FindFirstChild("Gui")
+	local playerButtons = playerGuiRoot and playerGuiRoot:FindFirstChild("Buttons")
+	balance = readCoinsNode(playerButtons and playerButtons:FindFirstChild("Coins"))
+	if balance ~= nil then
+		return balance
 	end
 
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
 			local name = string.lower(stat.Name)
-
 			if stat:IsA("ValueBase")
-				and (
-					string.find(name, "coin", 1, true)
+				and (string.find(name, "coin", 1, true)
 					or string.find(name, "cash", 1, true)
-					or string.find(name, "money", 1, true)
-				) then
+					or string.find(name, "money", 1, true)) then
 				local value = tonumber(stat.Value)
 				if value then
 					return value
@@ -949,11 +959,41 @@ local function getKnownItemInfo(category, shop)
 end
 
 local function getItemCost(category, buyButton, shop)
-	local _, price, excluded = getKnownItemInfo(category, shop)
-	if excluded then
+	local itemName, listedPrice, excluded = getKnownItemInfo(category, shop)
+	if excluded or not itemName then
 		return nil
 	end
-	return price
+
+	-- User-confirmed live price label:
+	-- PlayerGui.Gui.UpgradeShop.Buy.Coins
+	local gui = playerGui:FindFirstChild("Gui")
+	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
+	local buyFrame = upgradeShop and upgradeShop:FindFirstChild("Buy")
+	local coinsLabel = buyFrame and buyFrame:FindFirstChild("Coins")
+
+	if coinsLabel then
+		local displayedPrice
+		if coinsLabel:IsA("TextLabel") or coinsLabel:IsA("TextButton") then
+			displayedPrice = parseNumber(coinsLabel.Text)
+		end
+
+		if displayedPrice and displayedPrice > 0 then
+			return displayedPrice
+		end
+
+		for _, child in ipairs(coinsLabel:GetDescendants()) do
+			if child:IsA("TextLabel") or child:IsA("TextButton") then
+				displayedPrice = parseNumber(child.Text)
+				if displayedPrice and displayedPrice > 0 then
+					return displayedPrice
+				end
+			end
+		end
+	end
+
+	-- Keep the user-provided price list as a fallback if the live label
+	-- is absent or does not contain a readable numeric value.
+	return listedPrice
 end
 
 local function snapshotShopState(shop)
@@ -1058,30 +1098,53 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 			setStatus("Skipping excluded upgrade")
 		end
 
-		directionButton = findDirectionButton(shop, "Right")
-			or findDirectionButton(shop, "Left")
+		-- Prefer the forward carousel control. If it does not change the
+		-- selected item, try the opposite control before declaring the scan done.
+		local rightButton = findDirectionButton(shop, "Right")
+		local leftButton = findDirectionButton(shop, "Left")
+		directionButton = rightButton or leftButton
 
 		if not directionButton then
-			scanComplete = true
+			-- No carousel navigation controls are visible; this is a single-item
+			-- shop only if at least one known item was successfully identified.
+			scanComplete = lowestCost ~= nil
 			break
 		end
 
-		if not triggerGuiButton(directionButton) then
-			return false, lowestCost, false
+		local moved = false
+		local buttonsToTry = {}
+		if rightButton then
+			buttonsToTry[#buttonsToTry + 1] = rightButton
+		end
+		if leftButton and leftButton ~= rightButton then
+			buttonsToTry[#buttonsToTry + 1] = leftButton
 		end
 
-		task.wait(0.3)
-		local updatedShop = getUpgradeShopGui()
-		if not updatedShop or not isVisibleGui(updatedShop) then
-			return false, lowestCost, false
+		for _, navButton in ipairs(buttonsToTry) do
+			if not triggerGuiButton(navButton) then
+				continue
+			end
+
+			task.wait(0.35)
+			local updatedShop = getUpgradeShopGui()
+			if not updatedShop or not isVisibleGui(updatedShop) then
+				return false, lowestCost, false
+			end
+
+			local newState = snapshotShopState(updatedShop)
+			if newState ~= state then
+				shop = updatedShop
+				moved = true
+				break
+			end
 		end
 
-		local newState = snapshotShopState(updatedShop)
-		if newState == state then
-			scanComplete = true
+		if not moved then
+			-- The available controls could not move the carousel. Do not
+			-- claim a full scan unless we have identified at least one item.
+			scanComplete = lowestCost ~= nil
 			break
 		end
-		shop = updatedShop
 	end
 
 	if not lowestCost or not scanComplete then
