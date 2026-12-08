@@ -273,30 +273,17 @@ end
 -- General helpers
 
 local function parseNumber(raw)
-	if type(raw) ~= "string" then
-		return nil
+	if type(raw) ~= "string" then return nil end
+	local lower = string.lower(raw):gsub(",", "")
+	local amount, suffix = lower:match("([%d]+%.?[%d]*)%s*([kmbt])")
+	if not amount then
+		amount = lower:match("([%d]+%.?[%d]*)")
+		suffix = nil
 	end
-
-	local lower = string.lower(raw):gsub(",", ""):gsub("%s+", "")
-	local suffixes = {
-		k = 1e3,
-		m = 1e6,
-		b = 1e9,
-		t = 1e12,
-		qa = 1e15,
-		qi = 1e18,
-	}
-
-	local amount, suffix = lower:match("([%d%.]+)([a-z]+)$")
-	if amount then
-		local number = tonumber(amount)
-		if number then
-			return number * (suffixes[suffix] or 1)
-		end
-	end
-
-	local plain = lower:match("[%d%.]+")
-	return plain and tonumber(plain) or nil
+	local number = amount and tonumber(amount)
+	if not number then return nil end
+	local multipliers = {k = 1e3, m = 1e6, b = 1e9, t = 1e12}
+	return number * (multipliers[suffix] or 1)
 end
 
 local function normalizeUiText(value)
@@ -309,10 +296,11 @@ local function getMainGui()
 end
 
 local function getPlayerCoins()
-	-- User-confirmed balance location: StarterGui.Gui.Buttons.Coins
-	local starterGuiRoot = StarterGui:FindFirstChild("Gui")
-	local starterButtons = starterGuiRoot and starterGuiRoot:FindFirstChild("Buttons")
-	local starterCoins = starterButtons and starterButtons:FindFirstChild("Coins")
+	-- Exact live shop balance path supplied by the user:
+	-- PlayerGui.Gui.UpgradeShop.Coins
+	local gui = playerGui:FindFirstChild("Gui")
+	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
+	local shopCoins = upgradeShop and upgradeShop:FindFirstChild("Coins")
 
 	local function readCoinsNode(node)
 		if not node then
@@ -321,52 +309,42 @@ local function getPlayerCoins()
 
 		if node:IsA("TextLabel") or node:IsA("TextButton") then
 			local value = parseNumber(node.Text)
-			if value then
-				return value
-			end
+			if value ~= nil then return value end
 		end
 
 		for _, descendant in ipairs(node:GetDescendants()) do
 			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
 				local value = parseNumber(descendant.Text)
-				if value then
-					return value
-				end
+				if value ~= nil then return value end
 			end
 		end
-
 		return nil
 	end
 
-	local balance = readCoinsNode(starterCoins)
-	if balance ~= nil then
-		return balance
-	end
+	local balance = readCoinsNode(shopCoins)
+	if balance ~= nil then return balance end
 
-	-- Fallback to the live PlayerGui copy if StarterGui has no readable text.
-	local playerGuiRoot = playerGui:FindFirstChild("Gui")
-	local playerButtons = playerGuiRoot and playerGuiRoot:FindFirstChild("Buttons")
+	-- Fallbacks only if the exact live shop balance is unavailable.
+	local starterGuiRoot = StarterGui:FindFirstChild("Gui")
+	local starterButtons = starterGuiRoot and starterGuiRoot:FindFirstChild("Buttons")
+	balance = readCoinsNode(starterButtons and starterButtons:FindFirstChild("Coins"))
+	if balance ~= nil then return balance end
+
+	local playerButtons = gui and gui:FindFirstChild("Buttons")
 	balance = readCoinsNode(playerButtons and playerButtons:FindFirstChild("Coins"))
-	if balance ~= nil then
-		return balance
-	end
+	if balance ~= nil then return balance end
 
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
 			local name = string.lower(stat.Name)
-			if stat:IsA("ValueBase")
-				and (string.find(name, "coin", 1, true)
-					or string.find(name, "cash", 1, true)
-					or string.find(name, "money", 1, true)) then
+			if stat:IsA("ValueBase") and (string.find(name, "coin", 1, true)
+				or string.find(name, "cash", 1, true) or string.find(name, "money", 1, true)) then
 				local value = tonumber(stat.Value)
-				if value then
-					return value
-				end
+				if value ~= nil then return value end
 			end
 		end
 	end
-
 	return nil
 end
 
@@ -921,41 +899,37 @@ end
 
 local function getKnownItemInfo(category, shop)
 	local prices = NORMALIZED_PRICES[category]
-	if not prices or not shop then
-		return nil, nil, false
-	end
+	if not prices or not shop then return nil, nil, false end
 
-	local bestName
-	local bestPrice
-	local bestLength = 0
-	local excluded = false
+	-- Use only the exact selected-item label supplied by the user.
+	-- Do not search every visible label: unrelated UI text caused false matches.
+	local gui = playerGui:FindFirstChild("Gui")
+	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
+	local nameLabel = upgradeShop and upgradeShop:FindFirstChild("ItemName")
+	if not nameLabel then return nil, nil, false end
 
-	for _, object in ipairs(shop:GetDescendants()) do
-		if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
-			local displayed = normalizeItemKey(object.Text)
-			if displayed ~= "" then
-				for itemKey, price in pairs(prices) do
-					if #itemKey > bestLength and string.find(displayed, itemKey, 1, true) then
-						bestName = itemKey
-						bestPrice = price
-						bestLength = #itemKey
-						excluded = false
-					end
-				end
-
-				for itemKey in pairs(DO_NOT_BUY) do
-					if #itemKey > bestLength and string.find(displayed, itemKey, 1, true) then
-						bestName = itemKey
-						bestPrice = nil
-						bestLength = #itemKey
-						excluded = true
-					end
+	local displayed = ""
+	if nameLabel:IsA("TextLabel") or nameLabel:IsA("TextButton") then
+		displayed = nameLabel.Text or ""
+	else
+		for _, descendant in ipairs(nameLabel:GetDescendants()) do
+			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+				if descendant.Text and descendant.Text ~= "" then
+					displayed = descendant.Text
+					break
 				end
 			end
 		end
 	end
 
-	return bestName, bestPrice, excluded
+	local itemKey = normalizeItemKey(displayed)
+	if itemKey == "" then return nil, nil, false end
+
+	-- Exact normalized lookup prevents e.g. "shovel" matching the wrong tool.
+	if DO_NOT_BUY[itemKey] then return itemKey, nil, true end
+	local price = prices[itemKey]
+	if price ~= nil then return itemKey, price, false end
+	return nil, nil, false
 end
 
 local function getItemCost(category, buyButton, shop)
@@ -1079,11 +1053,12 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 		end
 		seenStates[state] = true
 
-		local itemName, cost, excluded = getKnownItemInfo(category, shop)
+		local itemName, _, excluded = getKnownItemInfo(category, shop)
 		local currentBuyButton = findBuyButton(shop)
 		local currentButtonText = currentBuyButton
 			and string.lower(getText(currentBuyButton)) or ""
 		local alreadyOwned = string.find(currentButtonText, "equip", 1, true) ~= nil
+		local cost = getItemCost(category, currentBuyButton, shop)
 
 		if cost and cost > 0 and not excluded and not alreadyOwned then
 			if not lowestCost or cost < lowestCost then
@@ -1113,14 +1088,18 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 
 		local moved = false
 		local buttonsToTry = {}
+		local buttonCount = 0
 		if rightButton then
-			buttonsToTry[#buttonsToTry + 1] = rightButton
+			buttonCount = buttonCount + 1
+			buttonsToTry[buttonCount] = rightButton
 		end
 		if leftButton and leftButton ~= rightButton then
-			buttonsToTry[#buttonsToTry + 1] = leftButton
+			buttonCount = buttonCount + 1
+			buttonsToTry[buttonCount] = leftButton
 		end
 
-		for _, navButton in ipairs(buttonsToTry) do
+		for buttonIndex = 1, buttonCount do
+			local navButton = buttonsToTry[buttonIndex]
 			if not triggerGuiButton(navButton) then
 				continue
 			end
