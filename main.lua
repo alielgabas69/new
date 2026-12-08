@@ -705,6 +705,26 @@ local function findBuyButton(shop)
 		return nil
 	end
 
+	-- In this game's UpgradeShop, "Buy" is also the confirmed container
+	-- for the live Coins price label. It may be a Frame rather than a
+	-- GuiButton, so accept the visible Buy container; triggerGuiButton()
+	-- will locate its clickable descendant when a purchase is attempted.
+	local namedBuy = shop:FindFirstChild("Buy", true)
+	if namedBuy and namedBuy:IsA("GuiObject") and isVisibleGui(namedBuy) then
+		if namedBuy:IsA("GuiButton") then
+			return namedBuy
+		end
+		for _, descendant in ipairs(namedBuy:GetDescendants()) do
+			if descendant:IsA("GuiButton") and isVisibleGui(descendant) then
+				return descendant
+			end
+		end
+		-- The visible Buy frame itself proves the upgrade panel is open.
+		-- Keep it as the handle; activation will safely fail if it has no
+		-- clickable child, instead of rejecting the whole category scan.
+		return namedBuy
+	end
+
 	for _, object in ipairs(shop:GetDescendants()) do
 		if object:IsA("GuiButton") and isVisibleGui(object) then
 			local text = normalizeUiText(getText(object))
