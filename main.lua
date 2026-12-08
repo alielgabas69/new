@@ -60,6 +60,8 @@ local runtime = {
 	tag = sessionTag,
 	autoSell = false,
 	autoUpgrade = false,
+	autoDig = false,
+	autoDigInputMode = nil,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
@@ -153,6 +155,81 @@ local function setStatus(value)
 	end
 end
 
+-- Forward declaration used by the Auto Dig target projection.
+local getRootPart
+
+-- AUTO DIG: hold the primary mouse button down continuously.
+-- This sends one press when enabled and one release when disabled;
+-- it does not generate a repeated click loop.
+local function getAutoDigScreenPoint()
+	local camera = workspace.CurrentCamera
+	if not camera then
+		return 0, 0, nil
+	end
+
+	local root = getRootPart and getRootPart() or nil
+	if root then
+		local groundPoint = root.Position - Vector3.new(0, 2.5, 0)
+		local projected, onScreen = camera:WorldToViewportPoint(groundPoint)
+		if onScreen and projected.Z > 0 then
+			return projected.X, projected.Y, camera
+		end
+	end
+
+	return camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2, camera
+end
+
+local function releaseAutoDigInput()
+	local mode = runtime.autoDigInputMode
+	runtime.autoDigInputMode = nil
+
+	pcall(function()
+		if mode == "VirtualInputManager" then
+			local virtualInput = game:GetService("VirtualInputManager")
+			local x, y = getAutoDigScreenPoint()
+			virtualInput:SendMouseButtonEvent(x, y, 0, false, game, 0)
+		elseif mode == "VirtualUser" then
+			local x, y, camera = getAutoDigScreenPoint()
+			if camera then
+				local virtualUser = game:GetService("VirtualUser")
+				virtualUser:Button1Up(Vector2.new(x, y), camera.CFrame)
+			end
+		end
+	end)
+end
+
+local function holdAutoDigInput()
+	if runtime.autoDigInputMode then
+		return true
+	end
+
+	local x, y, camera = getAutoDigScreenPoint()
+	if not camera then
+		return false
+	end
+
+	local ok = pcall(function()
+		local virtualInput = game:GetService("VirtualInputManager")
+		virtualInput:SendMouseButtonEvent(x, y, 0, true, game, 0)
+	end)
+	if ok then
+		runtime.autoDigInputMode = "VirtualInputManager"
+		return true
+	end
+
+	ok = pcall(function()
+		local virtualUser = game:GetService("VirtualUser")
+		virtualUser:CaptureController()
+		virtualUser:Button1Down(Vector2.new(x, y), camera.CFrame)
+	end)
+	if ok then
+		runtime.autoDigInputMode = "VirtualUser"
+		return true
+	end
+
+	return false
+end
+
 local function createToggle(labelText, yPos, stateKey)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 36)
@@ -187,6 +264,15 @@ local function createToggle(labelText, yPos, stateKey)
 				runtime.minShCost = nil
 				runtime.lastUpgradeCategory = nil
 			end
+		elseif stateKey == "autoDig" then
+			if runtime.autoDig then
+				if not holdAutoDigInput() then
+					runtime.autoDig = false
+					setStatus("Auto Dig input is unavailable in this executor")
+				end
+			else
+				releaseAutoDigInput()
+			end
 		end
 
 		local enabled = runtime[stateKey]
@@ -195,12 +281,15 @@ local function createToggle(labelText, yPos, stateKey)
 			and Color3.fromRGB(35, 130, 80)
 			or Color3.fromRGB(36, 42, 56)
 
-		setStatus((runtime.autoSell or runtime.autoUpgrade) and "Active" or "Idle")
+		setStatus((runtime.autoSell or runtime.autoUpgrade or runtime.autoDig) and "Active" or "Idle")
 	end)
 end
 
 createToggle("Auto Sell", 30, "autoSell")
 createToggle("Auto Upgrade", 74, "autoUpgrade")
+createToggle("Auto Dig", 118, "autoDig")
+mainFrame.Size = UDim2.fromOffset(245, 216)
+bodyFrame.Size = UDim2.new(1, 0, 1, -34)
 
 local isMinimized = false
 
@@ -209,7 +298,7 @@ minBtn.MouseButton1Click:Connect(function()
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
 		and UDim2.fromOffset(245, 34)
-		or UDim2.fromOffset(245, 172)
+		or UDim2.fromOffset(245, 216)
 	minBtn.Text = isMinimized and "+" or "-"
 end)
 
@@ -217,6 +306,8 @@ closeBtn.MouseButton1Click:Connect(function()
 	runtime.active = false
 	runtime.autoSell = false
 	runtime.autoUpgrade = false
+	runtime.autoDig = false
+	releaseAutoDigInput()
 
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -440,7 +531,7 @@ local function triggerGuiButton(object)
 end
 -- Character and movement helpers
 
-local function getRootPart()
+getRootPart = function()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
@@ -1520,10 +1611,12 @@ local function scanBothCategoriesAndPurchase()
 
 	-- First inspect both categories without purchasing or closing anything.
 	for index, category in ipairs(categories) do
+		runtime.phase = "scan category " .. tostring(category) .. " setup"
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, false, "Automation stopped"
 		end
 
+		runtime.phase = "scan category " .. tostring(category) .. " detect panels"
 		local shop = getUpgradeShopGui()
 		local picker = getCategoryFrame()
 
@@ -1534,6 +1627,7 @@ local function scanBothCategoriesAndPurchase()
 			end
 		end
 
+		runtime.phase = "scan category " .. tostring(category) .. " open and read items"
 		local _, cost, complete, detail =
 			openCategoryAndScan(category, nil, false)
 
@@ -1551,6 +1645,7 @@ local function scanBothCategoriesAndPurchase()
 		end
 
 		if index < #categories then
+			runtime.phase = "scan category " .. tostring(category) .. " return to selector"
 			if not returnToCategoryPicker() then
 				return false, false, "Could not switch categories"
 			end
@@ -1566,6 +1661,7 @@ local function scanBothCategoriesAndPurchase()
 	end
 
 	-- Read the balance again after both price checks.
+	runtime.phase = "scan both categories read final coin balance"
 	local currentCoins = getPlayerCoins()
 
 	if currentCoins == nil then
@@ -1597,6 +1693,7 @@ local function scanBothCategoriesAndPurchase()
 		selectedCategory = "Shovel"
 	end
 
+	runtime.phase = "scan both categories prepare purchase"
 	if not returnToCategoryPicker() then
 		return false, false, "Could not return to selector for purchase"
 	end
@@ -1632,6 +1729,14 @@ task.spawn(function()
 			if not root then
 				setStatus("Waiting for character...")
 				return
+			end
+
+			-- AUTO DIG keeps one mouse-down state active; it never loops clicks.
+			if runtime.autoDig and not runtime.autoDigInputMode then
+				if not holdAutoDigInput() then
+					runtime.autoDig = false
+					setStatus("Auto Dig input was lost")
+				end
 			end
 
 			-- AUTO SELL
@@ -1774,7 +1879,8 @@ task.spawn(function()
 
 			if not runtime.busy
 				and not runtime.autoSell
-				and not runtime.autoUpgrade then
+				and not runtime.autoUpgrade
+				and not runtime.autoDig then
 				setStatus("Idle")
 			end
 		end)
@@ -1786,4 +1892,6 @@ task.spawn(function()
 
 		task.wait(0.25)
 	end
+
+	releaseAutoDigInput()
 end)
