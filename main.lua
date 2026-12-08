@@ -762,160 +762,169 @@ local function getUpgradeShopGui()
 	return nil
 end
 
--- ReplicatedStorage price lookup
+-- Known upgrade prices supplied by the user.
+-- Keys are normalized so capitalization, spaces, and punctuation do not matter.
 
-local function getPriceFolder(category)
-	if category == "Shovel" then
-		return ReplicatedStorage:FindFirstChild("Shovels")
-	elseif category == "Backpack" then
-		return ReplicatedStorage:FindFirstChild("Backpacks")
-	end
-
-	return nil
+local function normalizeItemKey(value)
+	return string.lower(tostring(value or "")):gsub("[^%w]", "")
 end
 
-local function getPriceValue(item)
-	if not item then
-		return nil
-	end
+local TOOL_PRICES = {
+	["spade"] = 100,
+	["toy shovel"] = 250,
+	["small shovel"] = 600,
+	["medium shovel"] = 2100,
+	["large shovel"] = 8800,
+	["big scooper"] = 24000,
+	["rake"] = 40000,
+	["vacuum"] = 65000,
+	["dynamite"] = 185000,
+	["giant shovel"] = 250000,
+	["metal detector"] = 500000,
+	["lollipop"] = 200000,
+	["chisel"] = 300000,
+	["magical message bottle"] = 400000,
+	["c4"] = 1500000,
+	["jack hammer"] = 3000000,
+	["golden spoon"] = 10000000,
+	["dual scoops"] = 22000000,
+	["candy hammer"] = 20000000,
+	["pickaxe"] = 25000000,
+	["drill"] = 45000000,
+	["golden bucket"] = 30000000,
+	["easter basket"] = 250000000,
+	["nuke"] = 100000000,
+	["dual drills"] = 500000000,
+	["golden nuke"] = 300000000,
+	["magnifying glass"] = 1000000000,
+	["golden metal detector"] = 3000000000,
+	["claw scooper"] = 4000000000,
+	["magical map"] = 5000000000,
+	["grenade"] = 1500000000,
+	["spiked shovel"] = 6000000000,
+	["firework"] = 80000000000,
+	["sword"] = 5000000000,
+	["double big scooper"] = 20000000000,
+	["hoover"] = 100000000000,
+	["golden fork"] = 125000000000,
+	["lawn mower"] = 250000000000,
+	["trident"] = 300000000000,
+	["lazer gun"] = 500000000000,
+	["great sword"] = 650000000000,
+	["alien lazer gun"] = 700000000000,
+	["police baton"] = 800000000000,
+	["flaming axe"] = 1000000000000,
+}
 
-	local priceObject = item:FindFirstChild("Price")
+local BACKPACK_PRICES = {
+	["small bag"] = 150,
+	["medium bag"] = 375,
+	["large bag"] = 900,
+	["xl bag"] = 3150,
+	["xxl bag"] = 13200,
+	["superstorge"] = 36000,
+	["super storage"] = 36000,
+	["superstorge 2"] = 75000,
+	["super storage 2"] = 75000,
+	["sand safe"] = 150000,
+	["sand valut"] = 350000,
+	["sand vault"] = 350000,
+	["superstorge 3"] = 700000,
+	["super storage 3"] = 700000,
+	["small canister"] = 1500000,
+	["medium canister"] = 4000000,
+	["large canister"] = 8000000,
+	["ice cream sandwich"] = 5000000,
+	["duffle bag"] = 12000000,
+	["dual canister"] = 24000000,
+	["empty crate"] = 7500000,
+	["giant canister"] = 48000000,
+	["hiking pack"] = 10000000,
+	["magical fanny pack"] = 100000000,
+	["candy bucket"] = 200000000,
+	["humongous canister"] = 250000000,
+	["giant magical fanny pack"] = 500000000,
+	["bucket o"] = 250000000,
+	["brief case"] = 750000000,
+	["dinosaur cage"] = 330000000,
+	["chest"] = 1000000000,
+	["candy bag"] = 1250000000,
+	["popcorn bucket"] = 5000000000,
+	["golden chest"] = 1500000000,
+	["giant safe"] = 2500000000,
+	["egg preserver"] = 2000000000,
+	["present"] = 20000000000,
+	["rubix cube"] = 50000000000,
+	["shield"] = 70000000000,
+	["double humongous canister"] = 80000000000,
+	["rainbow rock"] = 100000000000,
+}
 
-	if priceObject and priceObject:IsA("ValueBase") then
-		return tonumber(priceObject.Value)
-	end
+local DO_NOT_BUY = {
+	[normalizeItemKey("lightning bolt")] = true,
+	[normalizeItemKey("black hole")] = true,
+	[normalizeItemKey("scythe")] = true,
+	[normalizeItemKey("infinite")] = true,
+}
 
-	if priceObject then
-		local number = parseNumber(tostring(priceObject.Value))
-		if number then
-			return number
-		end
-	end
+local NORMALIZED_PRICES = {
+	Shovel = {},
+	Backpack = {},
+}
 
-	local attribute = item:GetAttribute("Price")
-	if attribute ~= nil then
-		return tonumber(attribute)
-	end
-
-	return nil
+for itemName, price in pairs(TOOL_PRICES) do
+	NORMALIZED_PRICES.Shovel[normalizeItemKey(itemName)] = price
 end
 
-local function getVisibleShopText(shop)
-	local texts = {}
+for itemName, price in pairs(BACKPACK_PRICES) do
+	NORMALIZED_PRICES.Backpack[normalizeItemKey(itemName)] = price
+end
 
-	if not shop then
-		return texts
+local function getKnownItemInfo(category, shop)
+	local prices = NORMALIZED_PRICES[category]
+	if not prices or not shop then
+		return nil, nil, false
 	end
+
+	local bestName
+	local bestPrice
+	local bestLength = 0
+	local excluded = false
 
 	for _, object in ipairs(shop:GetDescendants()) do
-		if (object:IsA("TextLabel") or object:IsA("TextButton"))
-			and isVisibleGui(object) then
-			local text = object.Text
-			if text and text ~= "" then
-				table.insert(texts, text)
-			end
-		end
-	end
+		if (object:IsA("TextLabel") or object:IsA("TextButton")) and isVisibleGui(object) then
+			local displayed = normalizeItemKey(object.Text)
+			if displayed ~= "" then
+				for itemKey, price in pairs(prices) do
+					if #itemKey > bestLength and string.find(displayed, itemKey, 1, true) then
+						bestName = itemKey
+						bestPrice = price
+						bestLength = #itemKey
+						excluded = false
+					end
+				end
 
-	return texts
-end
-
-local function getReplicatedItemCost(category, shop)
-	local folder = getPriceFolder(category)
-	if not folder then
-		return nil
-	end
-
-	local visibleTexts = getVisibleShopText(shop)
-
-	-- Match the selected item name displayed in the shop against the
-	-- item names in ReplicatedStorage.
-	for _, item in ipairs(folder:GetChildren()) do
-		local itemName = normalizeUiText(item.Name)
-
-		if itemName ~= "" then
-			for _, displayedText in ipairs(visibleTexts) do
-				local displayed = normalizeUiText(displayedText)
-
-				if displayed == itemName then
-					local price = getPriceValue(item)
-					if price and price > 0 then
-						return price
+				for itemKey in pairs(DO_NOT_BUY) do
+					if #itemKey > bestLength and string.find(displayed, itemKey, 1, true) then
+						bestName = itemKey
+						bestPrice = nil
+						bestLength = #itemKey
+						excluded = true
 					end
 				end
 			end
 		end
 	end
 
-	return nil
+	return bestName, bestPrice, excluded
 end
 
 local function getItemCost(category, buyButton, shop)
-	-- Prefer the game's actual item data when the selected item name matches.
-	local replicatedCost = getReplicatedItemCost(category, shop)
-	if replicatedCost then
-		return replicatedCost
+	local _, price, excluded = getKnownItemInfo(category, shop)
+	if excluded then
+		return nil
 	end
-
-	if buyButton then
-		local buttonText = getText(buyButton)
-
-		if string.find(string.lower(buttonText), "equip", 1, true) then
-			return nil
-		end
-
-		for _, fieldName in ipairs({"Amount", "Coins", "Price", "Cost"}) do
-			local field = buyButton:FindFirstChild(fieldName, true)
-
-			if field and (field:IsA("TextLabel") or field:IsA("TextButton")) then
-				local number = parseNumber(field.Text)
-				if number and number > 0 then
-					return number
-				end
-			end
-		end
-
-		local direct = parseNumber(buttonText)
-		if direct and direct > 0 then
-			return direct
-		end
-
-		for _, descendant in ipairs(buyButton:GetDescendants()) do
-			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-				local number = parseNumber(descendant.Text)
-				if number and number > 0 then
-					return number
-				end
-			end
-		end
-	end
-
-	if shop then
-		for _, object in ipairs(shop:GetDescendants()) do
-			if (object:IsA("TextLabel") or object:IsA("TextButton"))
-				and isVisibleGui(object) then
-
-				local name = string.lower(object.Name)
-				local text = object.Text or ""
-
-				if not string.find(string.lower(text), "equip", 1, true)
-					and (
-						string.find(name, "price", 1, true)
-						or string.find(name, "cost", 1, true)
-						or string.find(name, "amount", 1, true)
-						or string.find(name, "coin", 1, true)
-					) then
-
-					local number = parseNumber(text)
-					if number and number > 0 then
-						return number
-					end
-				end
-			end
-		end
-	end
-
-	return nil
+	return price
 end
 
 local function snapshotShopState(shop)
@@ -923,7 +932,8 @@ local function snapshotShopState(shop)
 
 	if shop then
 		for _, object in ipairs(shop:GetDescendants()) do
-			if object:IsA("TextLabel") or object:IsA("TextButton") then
+			if (object:IsA("TextLabel") or object:IsA("TextButton"))
+				and isVisibleGui(object) then
 				table.insert(values, object.Name .. ":" .. tostring(object.Text))
 			end
 		end
@@ -976,136 +986,153 @@ end
 
 local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 	local lowestCost
+	local bestState
 	local seenStates = {}
+	local directionButton
+	local scanComplete = false
 
-	local function checkCurrent()
-		local cost = getItemCost(category, buyButton, shop)
-
-		if not cost or cost <= 0 then
-			return false
-		end
-
-		if not lowestCost or cost < lowestCost then
-			lowestCost = cost
-		end
-
-		setStatus(
-			"Checking " .. (category == "Shovel" and "Tools" or "Backpacks")
-			.. ": " .. tostring(cost)
-		)
-
-		if allowPurchase then
-			local currentCoins = getPlayerCoins()
-
-			if currentCoins == nil then
-				return false
-			end
-
-			if currentCoins >= cost and buyButton and isVisibleGui(buyButton) then
-				local buttonText = string.lower(getText(buyButton))
-
-				if string.find(buttonText, "equip", 1, true) then
-					return false
-				end
-
-				setStatus("Buying upgrade: " .. tostring(cost))
-				triggerGuiButton(buyButton)
-				task.wait(0.4)
-				clickVisibleConfirmation()
-				task.wait(0.7)
-
-				return true
-			end
-		end
-
-		return false
-	end
-
-	-- Read the currently selected item.
-	for _ = 1, 20 do
+	for step = 1, 80 do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, lowestCost, false
 		end
 
-		if checkCurrent() then
-			return true, lowestCost, true
+		shop = getUpgradeShopGui() or shop
+		if not shop or not isVisibleGui(shop) then
+			return false, lowestCost, false
 		end
 
-		if lowestCost then
+		local state = snapshotShopState(shop)
+		if seenStates[state] then
+			scanComplete = true
 			break
 		end
+		seenStates[state] = true
 
-		task.wait(0.15)
-	end
+		local itemName, cost, excluded = getKnownItemInfo(category, shop)
+		local currentBuyButton = findBuyButton(shop)
+		local currentButtonText = currentBuyButton
+			and string.lower(getText(currentBuyButton)) or ""
+		local alreadyOwned = string.find(currentButtonText, "equip", 1, true) ~= nil
 
-	if not lowestCost then
-		return false, nil, false
-	end
-
-	local state = snapshotShopState(shop)
-	seenStates[state] = true
-
-	-- Move through the carousel until it loops back to an already seen item.
-	local directionButton = findDirectionButton(shop, "Right")
-
-	if not directionButton then
-		directionButton = findDirectionButton(shop, "Left")
-	end
-
-	if not directionButton then
-		return false, lowestCost, true
-	end
-
-	for _ = 1, 50 do
-		if not runtime.active or not runtime.autoUpgrade then
-			return false, lowestCost, false
+		if cost and cost > 0 and not excluded and not alreadyOwned then
+			if not lowestCost or cost < lowestCost then
+				lowestCost = cost
+				bestState = state
+			end
+			setStatus(
+				"Checking " .. (category == "Shovel" and "Tools" or "Backpacks")
+				.. ": " .. tostring(cost)
+			)
+		elseif excluded then
+			setStatus("Skipping excluded upgrade")
 		end
 
-		local previousState = snapshotShopState(shop)
+		directionButton = findDirectionButton(shop, "Right")
+			or findDirectionButton(shop, "Left")
+
+		if not directionButton then
+			scanComplete = true
+			break
+		end
 
 		if not triggerGuiButton(directionButton) then
 			return false, lowestCost, false
 		end
 
-		task.wait(0.4)
-
-		shop = getUpgradeShopGui()
-		if not shop or not isVisibleGui(shop) then
+		task.wait(0.3)
+		local updatedShop = getUpgradeShopGui()
+		if not updatedShop or not isVisibleGui(updatedShop) then
 			return false, lowestCost, false
 		end
 
-		buyButton = findBuyButton(shop)
+		local newState = snapshotShopState(updatedShop)
+		if newState == state then
+			scanComplete = true
+			break
+		end
+		shop = updatedShop
+	end
 
-		for _ = 1, 12 do
-			if buyButton then
-				local newCost = getItemCost(category, buyButton, shop)
-				if newCost and newCost > 0 then
-					break
-				end
+	if not lowestCost or not scanComplete then
+		return false, lowestCost, false
+	end
+
+	if not allowPurchase then
+		return false, lowestCost, true
+	end
+
+	-- Return to the exact item with the lowest known price before buying it.
+	shop = getUpgradeShopGui()
+	if not shop or not isVisibleGui(shop) then
+		return false, lowestCost, false
+	end
+
+	local currentState = snapshotShopState(shop)
+	local returnButton = findDirectionButton(shop, "Right")
+		or findDirectionButton(shop, "Left")
+
+	if currentState ~= bestState then
+		if not returnButton then
+			return false, lowestCost, false
+		end
+
+		local returned = false
+		for _ = 1, 80 do
+			if snapshotShopState(shop) == bestState then
+				returned = true
+				break
 			end
 
-			task.wait(0.1)
-			buyButton = findBuyButton(shop)
+			if not triggerGuiButton(returnButton) then
+				break
+			end
+			task.wait(0.3)
+
+			shop = getUpgradeShopGui()
+			if not shop or not isVisibleGui(shop) then
+				break
+			end
+
+			returnButton = findDirectionButton(shop, "Right")
+				or findDirectionButton(shop, "Left")
+			if not returnButton then
+				break
+			end
 		end
 
-		local currentState = snapshotShopState(shop)
-
-		if currentState == previousState then
-			return false, lowestCost, true
-		end
-
-		if seenStates[currentState] then
-			return false, lowestCost, true
-		end
-
-		seenStates[currentState] = true
-
-		if checkCurrent() then
-			return true, lowestCost, true
+		if not returned and snapshotShopState(shop) ~= bestState then
+			return false, lowestCost, false
 		end
 	end
 
-	return false, lowestCost, false
+	buyButton = findBuyButton(shop)
+	if not buyButton or not isVisibleGui(buyButton) then
+		return false, lowestCost, false
+	end
+
+	local buttonText = string.lower(getText(buyButton))
+	if string.find(buttonText, "equip", 1, true) then
+		return false, lowestCost, true
+	end
+
+	local currentCoins = getPlayerCoins()
+	if currentCoins == nil then
+		return false, lowestCost, false
+	end
+	if currentCoins < lowestCost then
+		return false, lowestCost, true
+	end
+
+	setStatus("Buying " .. tostring(lowestCost))
+	if not triggerGuiButton(buyButton) then
+		return false, lowestCost, false
+	end
+
+	task.wait(0.4)
+	clickVisibleConfirmation()
+	task.wait(0.7)
+
+	return true, lowestCost, true
 end
 
 local function returnToCategoryPicker()
