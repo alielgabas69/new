@@ -1235,7 +1235,7 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 	if not (shop and isVisibleGui(shop)) then
 		if not categoryFrame or not isVisibleGui(categoryFrame) then
 			setStatus("Category selector not found")
-			return false, nil, false
+			return false, nil, false, "Category selector not found"
 		end
 
 		local categoryButton = findCategoryButton(category, categoryFrame)
@@ -1246,7 +1246,7 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 				(category == "Shovel" and "Tools" or "Backpacks") ..
 				" button"
 			)
-			return false, nil, false
+			return false, nil, false, "Could not find the category button"
 		end
 
 		setStatus(
@@ -1256,12 +1256,13 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 
 		if not triggerGuiButton(categoryButton) then
 			setStatus("Could not activate category")
-			return false, nil, false
+			return false, nil, false, "Category button activation failed"
 		end
 
 		local opened = false
+		local clickFallbackTried = false
 
-		for _ = 1, 25 do
+		for attempt = 1, 30 do
 			if not runtime.active or not runtime.autoUpgrade then
 				break
 			end
@@ -1271,29 +1272,40 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 			categoryFrame = getCategoryFrame()
 			shop = getUpgradeShopGui()
 
-			if shop and isVisibleGui(shop)
-				and not (categoryFrame and isVisibleGui(categoryFrame)) then
+			if shop and isVisibleGui(shop) and findBuyButton(shop) then
 				opened = true
 				break
+			end
+
+			-- If Activate did not switch the selector, try the click
+			-- event once as a compatibility fallback.
+			if attempt == 10 and not clickFallbackTried
+				and categoryFrame and isVisibleGui(categoryFrame)
+				and typeof(firesignal) == "function" then
+				clickFallbackTried = true
+				pcall(function()
+					firesignal(categoryButton.MouseButton1Click)
+				end)
 			end
 		end
 
 		if not opened then
 			setStatus("Shop panel did not open")
-			return false, nil, false
+			return false, nil, false,
+				"Category click did not open a panel with a Buy button"
 		end
 	end
 
 	shop = getUpgradeShopGui()
 	if not shop or not isVisibleGui(shop) then
-		return false, nil, false
+		return false, nil, false, "Upgrade panel was not detected after category selection"
 	end
 
 	local buyButton = findBuyButton(shop)
 
 	if not buyButton then
 		setStatus("Buy button not found")
-		return false, nil, false
+		return false, nil, false, "Upgrade panel detected, but its Buy button was not found"
 	end
 
 	local bought, lowestCost, complete =
@@ -1305,7 +1317,11 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 		runtime.minShCost = lowestCost
 	end
 
-	return bought, lowestCost, complete
+	local detail
+	if not complete then
+		detail = "Upgrade panel opened, but item scanning did not complete or no listed price matched"
+	end
+	return bought, lowestCost, complete, detail
 end
 
 local function scanBothCategoriesAndPurchase()
@@ -1333,13 +1349,14 @@ local function scanBothCategoriesAndPurchase()
 			end
 		end
 
-		local _, cost, complete = openCategoryAndScan(category, nil, false)
+		local _, cost, complete, detail =
+			openCategoryAndScan(category, nil, false)
 
 		if not complete or not cost then
+			local categoryName = category == "Shovel" and "Tools" or "Backpacks"
 			return false, false,
-				"Could not read " ..
-				(category == "Shovel" and "Tools" or "Backpacks") ..
-				" prices"
+				categoryName .. " check failed: " ..
+				tostring(detail or "No matching item price was found")
 		end
 
 		costs[category] = cost
