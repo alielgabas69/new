@@ -61,10 +61,13 @@ local runtime = {
 	autoSell = false,
 	autoUpgrade = false,
 	autoDig = false,
+	autoRebirth = false,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
+	rebirthCooldownUntil = 0,
+	statsSyncCooldownUntil = 0,
 	ownedCache = {},
 	connections = {},
 }
@@ -93,6 +96,7 @@ local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local getStatsRemote = eventsFolder and eventsFolder:FindFirstChild("GetStats")
+local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
 
 -- UI
 
@@ -104,7 +108,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(255, 216)
+mainFrame.Size = UDim2.fromOffset(255, 256)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -116,7 +120,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v3"
+titleBar.Text = "SAND AUTO HUB v4"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -176,6 +180,10 @@ local function setStatus(value)
 	end
 end
 
+local function anyToggleEnabled()
+	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig or runtime.autoRebirth
+end
+
 local function createToggle(labelText, yPos, stateKey)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 36)
@@ -206,6 +214,8 @@ local function createToggle(labelText, yPos, stateKey)
 			runtime.upgradeCooldownUntil = 0
 		elseif stateKey == "autoDig" then
 			runtime.digCooldownUntil = 0
+		elseif stateKey == "autoRebirth" then
+			runtime.rebirthCooldownUntil = 0
 		end
 
 		local enabled = runtime[stateKey]
@@ -214,13 +224,14 @@ local function createToggle(labelText, yPos, stateKey)
 			and Color3.fromRGB(35, 130, 80)
 			or Color3.fromRGB(36, 42, 56)
 
-		setStatus((runtime.autoSell or runtime.autoUpgrade or runtime.autoDig) and "Active" or "Idle")
+		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end))
 end
 
-createToggle("Auto Sell", 30, "autoSell")
-createToggle("Auto Upgrade", 74, "autoUpgrade")
-createToggle("Auto Dig", 118, "autoDig")
+createToggle("Auto Sell", 28, "autoSell")
+createToggle("Auto Upgrade", 70, "autoUpgrade")
+createToggle("Auto Dig", 112, "autoDig")
+createToggle("Auto Rebirth", 154, "autoRebirth")
 
 local isMinimized = false
 
@@ -229,7 +240,7 @@ trackConnection(minBtn.MouseButton1Click:Connect(function()
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
 		and UDim2.fromOffset(255, 34)
-		or UDim2.fromOffset(255, 216)
+		or UDim2.fromOffset(255, 256)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
@@ -238,6 +249,7 @@ trackConnection(closeBtn.MouseButton1Click:Connect(function()
 	runtime.autoSell = false
 	runtime.autoUpgrade = false
 	runtime.autoDig = false
+	runtime.autoRebirth = false
 	cleanupConnections()
 
 	local char = player.Character
@@ -310,7 +322,12 @@ local function zeroCharacterVelocities(char, root)
 end
 
 local function parseNumber(raw)
-	if type(raw) ~= "string" then return nil end
+	if type(raw) == "number" then
+		return raw
+	end
+	if type(raw) ~= "string" then
+		return nil
+	end
 	local lower = string.lower(raw):gsub(",", "")
 	local amount, suffix = lower:match("([%d]+%.?[%d]*)%s*([kmbt])")
 	if not amount then
@@ -318,12 +335,35 @@ local function parseNumber(raw)
 		suffix = nil
 	end
 	local number = amount and tonumber(amount)
-	if not number then return nil end
+	if not number then
+		return nil
+	end
 	local multipliers = {k = 1e3, m = 1e6, b = 1e9, t = 1e12}
 	return number * (multipliers[suffix] or 1)
 end
 
-local function syncOwnedFromStats()
+local function readNumericNode(node)
+	if not node then return nil end
+	if node:IsA("TextLabel") or node:IsA("TextButton") then
+		local value = parseNumber(node.Text)
+		if value ~= nil then return value end
+	end
+	for _, descendant in ipairs(node:GetDescendants()) do
+		if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+			local value = parseNumber(descendant.Text)
+			if value ~= nil then return value end
+		end
+	end
+	return nil
+end
+
+local function syncStatsSafe(force)
+	local now = os.clock()
+	if not force and now < runtime.statsSyncCooldownUntil then
+		return
+	end
+	runtime.statsSyncCooldownUntil = now + 4
+
 	if not getStatsRemote or not getStatsRemote:IsA("RemoteFunction") then
 		return
 	end
@@ -349,27 +389,22 @@ local function syncOwnedFromStats()
 end
 
 local function getPlayerCoins()
-	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
-	local upgradeShop = gui and gui:FindFirstChild("UpgradeShop")
-	local shopCoins = upgradeShop and upgradeShop:FindFirstChild("Coins")
+	local pGui = playerGui:FindFirstChild("Gui")
+	local sGui = StarterGui:FindFirstChild("Gui")
 
-	local function readCoinsNode(node)
-		if not node then return nil end
-		if node:IsA("TextLabel") or node:IsA("TextButton") then
-			local value = parseNumber(node.Text)
-			if value ~= nil then return value end
+	local candidates = {
+		pGui and pGui:FindFirstChild("UpgradeShop") and pGui.UpgradeShop:FindFirstChild("Coins"),
+		pGui and pGui:FindFirstChild("Buttons") and pGui.Buttons:FindFirstChild("Coins"),
+		sGui and sGui:FindFirstChild("UpgradeShop") and sGui.UpgradeShop:FindFirstChild("Coins"),
+		sGui and sGui:FindFirstChild("Buttons") and sGui.Buttons:FindFirstChild("Coins"),
+	}
+
+	for _, node in ipairs(candidates) do
+		local val = readNumericNode(node)
+		if val ~= nil then
+			return val
 		end
-		for _, descendant in ipairs(node:GetDescendants()) do
-			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-				local value = parseNumber(descendant.Text)
-				if value ~= nil then return value end
-			end
-		end
-		return nil
 	end
-
-	local balance = readCoinsNode(shopCoins)
-	if balance ~= nil then return balance end
 
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
@@ -389,6 +424,27 @@ local function getPlayerCoins()
 	return nil
 end
 
+local function getRebirthCost()
+	local pGui = playerGui:FindFirstChild("Gui")
+	local sGui = StarterGui:FindFirstChild("Gui")
+
+	local candidates = {
+		pGui and pGui:FindFirstChild("Rebirth") and pGui.Rebirth:FindFirstChild("Needed") and pGui.Rebirth.Needed:FindFirstChild("Coins"),
+		pGui and pGui:FindFirstChild("Rebirth") and pGui.Rebirth:FindFirstChild("Needed"),
+		sGui and sGui:FindFirstChild("Rebirth") and sGui.Rebirth:FindFirstChild("Needed") and sGui.Rebirth.Needed:FindFirstChild("Coins"),
+		sGui and sGui:FindFirstChild("Rebirth") and sGui.Rebirth:FindFirstChild("Needed"),
+	}
+
+	for _, node in ipairs(candidates) do
+		local val = readNumericNode(node)
+		if val ~= nil and val > 0 then
+			return val
+		end
+	end
+
+	return nil
+end
+
 local function isBackpackFull()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -396,7 +452,7 @@ local function isBackpackFull()
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
--- Stabilized movement & Sell (prevents falling & repeat teleport loops)
+-- Stabilized movement & Sell
 
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
@@ -446,7 +502,6 @@ end
 
 local function findNearestSellHut(originPos)
 	local bestCf
-	local bestInst
 	local bestDist = math.huge
 
 	for _, child in ipairs(workspace:GetChildren()) do
@@ -457,13 +512,12 @@ local function findNearestSellHut(originPos)
 				if dist < bestDist then
 					bestDist = dist
 					bestCf = cf
-					bestInst = child
 				end
 			end
 		end
 	end
 
-	return bestCf, bestInst
+	return bestCf
 end
 
 local function fireSellRemoteOnce()
@@ -487,24 +541,16 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	-- Save exact position before moving so we return safely above the ground
 	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 
-	-- 1. Try firing AreaSell right where we stand first
 	fireSellRemoteOnce()
 	task.wait(0.25)
 
 	if not isBackpackFull() then
-		-- Hide popup locally just in case UI lags behind server clear
-		local gui = playerGui:FindFirstChild("Gui")
-		local fullGui = gui and gui:FindFirstChild("Popups") and gui.Popups:FindFirstChild("BackpackFull")
-		if fullGui and fullGui:IsA("GuiObject") then
-			fullGui.Visible = false
-		end
+		syncStatsSafe(true)
 		return true, "Sold in place"
 	end
 
-	-- 2. Move to nearest SellHut once, sell, wait until cleared, and return cleanly
 	local hutCf = findNearestSellHut(root.Position)
 	if not hutCf then
 		return false, "SellHut not found"
@@ -522,15 +568,9 @@ local function performAutoSell()
 		end
 	end
 
-	-- Force-clear popup UI lag before returning so we don't immediately re-trigger
-	local gui = playerGui:FindFirstChild("Gui")
-	local fullGui = gui and gui:FindFirstChild("Popups") and gui.Popups:FindFirstChild("BackpackFull")
-	if fullGui and fullGui:IsA("GuiObject") then
-		fullGui.Visible = false
-	end
-
 	setStatus("Returning...")
 	moveToCFrameSafe(returnCf, 2.5)
+	syncStatsSafe(true)
 
 	return true, "Sold & returned"
 end
@@ -556,7 +596,6 @@ local function findDigTargetUnderPlayer()
 	local root = getRootPart()
 	if not char or not root then return nil end
 
-	-- 1. Primary: straight-down raycast directly under your feet
 	local rayParams = RaycastParams.new()
 	rayParams.FilterType = Enum.RaycastFilterType.Exclude
 	rayParams.FilterDescendantsInstances = { char }
@@ -567,7 +606,6 @@ local function findDigTargetUnderPlayer()
 		return rayResult.Instance
 	end
 
-	-- 2. Fallback: check nil-parented coordinate-named sand blocks strictly within 3 studs horizontally below feet
 	if typeof(getnilinstances) == "function" then
 		local bestPart
 		local bestYDiff = math.huge
@@ -615,6 +653,15 @@ local function performAutoDig()
 end
 
 -- Upgrades (CheckIfOwned + Checkout)
+
+local SKIP_UPGRADE_ITEMS = {
+	["dynamite"] = true,
+	["c4"] = true,
+	["nuke"] = true,
+	["golden nuke"] = true,
+	["grenade"] = true,
+	["firework"] = true,
+}
 
 local TOOL_CATALOG = {
 	{ name = "Spade", price = 100 },
@@ -703,6 +750,10 @@ local BACKPACK_CATALOG = {
 	{ name = "Rainbow Rock", price = 100000000000 },
 }
 
+local function isSkippedUpgrade(itemName)
+	return SKIP_UPGRADE_ITEMS[string.lower(itemName)] == true
+end
+
 local function isItemOwned(itemName)
 	local key = string.lower(itemName)
 	if runtime.ownedCache[key] == true then
@@ -727,16 +778,16 @@ local function tryUpgrade(coins)
 		return false, "Checkout remote missing"
 	end
 
-	syncOwnedFromStats()
+	syncOwnedFromStats(false)
 
 	local candidates = {}
 	for _, item in ipairs(TOOL_CATALOG) do
-		if item.price <= coins then
+		if item.price <= coins and not isSkippedUpgrade(item.name) then
 			table.insert(candidates, { category = "Shovel", name = item.name, price = item.price })
 		end
 	end
 	for _, item in ipairs(BACKPACK_CATALOG) do
-		if item.price <= coins then
+		if item.price <= coins and not isSkippedUpgrade(item.name) then
 			table.insert(candidates, { category = "Backpack", name = item.name, price = item.price })
 		end
 	end
@@ -747,7 +798,7 @@ local function tryUpgrade(coins)
 
 	for _, entry in ipairs(candidates) do
 		if not isItemOwned(entry.name) then
-			setStatus("Checking/Buying: " .. entry.name)
+			setStatus("Buying: " .. entry.name)
 			local ok = pcall(function()
 				if checkoutRemote:IsA("RemoteEvent") then
 					checkoutRemote:FireServer(entry.name)
@@ -757,6 +808,7 @@ local function tryUpgrade(coins)
 			end)
 			if ok then
 				runtime.ownedCache[string.lower(entry.name)] = true
+				syncStatsSafe(true)
 				return true, "Bought: " .. entry.name
 			end
 		end
@@ -765,10 +817,44 @@ local function tryUpgrade(coins)
 	return false, "No affordable unowned item"
 end
 
+-- Auto Rebirth
+
+local function tryRebirth(coins)
+	if not rebirthRemote then
+		return false, "Rebirth remote missing"
+	end
+
+	local needed = getRebirthCost()
+	if needed == nil then
+		return false, "Cannot read Rebirth cost"
+	end
+
+	if coins < needed then
+		return false, "Need " .. tostring(needed) .. " coins"
+	end
+
+	local ok, err = pcall(function()
+		if rebirthRemote:IsA("RemoteEvent") then
+			rebirthRemote:FireServer()
+		elseif rebirthRemote:IsA("RemoteFunction") then
+			rebirthRemote:InvokeServer()
+		end
+	end)
+
+	if ok then
+		table.clear(runtime.ownedCache)
+		task.wait(0.3)
+		syncStatsSafe(true)
+		return true, "Rebirthed!"
+	end
+
+	return false, "Rebirth failed: " .. tostring(err)
+end
+
 -- Main loop
 
 task.spawn(function()
-	syncOwnedFromStats()
+	syncStatsSafe(true)
 
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
@@ -777,6 +863,10 @@ task.spawn(function()
 			if not root then
 				setStatus("Waiting for character...")
 				return
+			end
+
+			if anyToggleEnabled() then
+				syncStatsSafe(false)
 			end
 
 			if runtime.autoDig and not runtime.busy and now >= runtime.digCooldownUntil then
@@ -797,14 +887,26 @@ task.spawn(function()
 					runtime.phase = "sell"
 					local _, msg = performAutoSell()
 					setStatus(msg)
-					-- Cooldown prevents immediate re-teleport if BackpackFull UI takes a moment to clear
 					runtime.sellCooldownUntil = os.clock() + 4.5
 					runtime.busy = false
-				else
-					if not runtime.autoDig then
-						setStatus("Auto Sell: Ready")
-					end
+				elseif not runtime.autoDig and not runtime.autoRebirth and not runtime.autoUpgrade then
+					setStatus("Auto Sell: Ready")
 				end
+			end
+
+			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
+				runtime.busy = true
+				runtime.phase = "rebirth"
+				local coins = getPlayerCoins()
+				if coins == nil then
+					setStatus("Cannot read coins")
+					runtime.rebirthCooldownUntil = os.clock() + 2
+				else
+					local rebirthed, msg = tryRebirth(coins)
+					setStatus(msg)
+					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
+				end
+				runtime.busy = false
 			end
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
@@ -822,7 +924,7 @@ task.spawn(function()
 				runtime.busy = false
 			end
 
-			if not runtime.busy and not runtime.autoSell and not runtime.autoUpgrade and not runtime.autoDig then
+			if not runtime.busy and not anyToggleEnabled() then
 				setStatus("Idle")
 			end
 		end)
