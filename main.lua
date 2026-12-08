@@ -116,7 +116,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v2"
+titleBar.Text = "SAND AUTO HUB v3"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -239,6 +239,13 @@ trackConnection(closeBtn.MouseButton1Click:Connect(function()
 	runtime.autoUpgrade = false
 	runtime.autoDig = false
 	cleanupConnections()
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if root then root.Anchored = false end
+	if hum then hum.PlatformStand = false end
+
 	screenGui:Destroy()
 end))
 
@@ -285,6 +292,21 @@ end
 local function getRootPart()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function zeroCharacterVelocities(char, root)
+	if char then
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end
+	if root then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
 end
 
 local function parseNumber(raw)
@@ -374,44 +396,85 @@ local function isBackpackFull()
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
--- Movement & Sell
+-- Stabilized movement & Sell (prevents falling & repeat teleport loops)
 
-local function teleportNear(cf)
+local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
 	if not char or not root or not cf then return end
+
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum then
 		hum.PlatformStand = false
 		hum.Sit = false
 	end
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
-	root.CFrame = cf + Vector3.new(0, 4, 0)
+
+	local _, yRot = cf:ToEulerAnglesYXZ()
+	local targetPos = cf.Position + Vector3.new(0, yLift or 3.5, 0)
+	local targetCf = CFrame.new(targetPos) * CFrame.Angles(0, yRot, 0)
+
+	root.Anchored = true
+	zeroCharacterVelocities(char, root)
+	root.CFrame = targetCf
+	task.wait(0.2)
+
+	zeroCharacterVelocities(char, root)
+	root.Anchored = false
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+	task.wait(0.08)
+	zeroCharacterVelocities(char, root)
 end
 
-local function findSellHutCFrame(originPos)
+local function getTargetCFrame(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5, 0)
+	elseif inst:IsA("Model") then
+		local ok, pivot = pcall(function() return inst:GetPivot() end)
+		if ok and typeof(pivot) == "CFrame" then
+			return pivot
+		end
+		local part = inst:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
+		end
+	end
+	return nil
+end
+
+local function findNearestSellHut(originPos)
 	local bestCf
+	local bestInst
 	local bestDist = math.huge
+
 	for _, child in ipairs(workspace:GetChildren()) do
-		if string.find(string.lower(child.Name), "sell", 1, true) then
-			local cf
-			if child:IsA("BasePart") then
-				cf = child.CFrame
-			elseif child:IsA("Model") then
-				local ok, pivot = pcall(function() return child:GetPivot() end)
-				if ok then cf = pivot end
-			end
+		if child.Name == "SellHut" or string.find(string.lower(child.Name), "sell", 1, true) then
+			local cf = getTargetCFrame(child)
 			if cf then
 				local dist = (cf.Position - originPos).Magnitude
 				if dist < bestDist then
 					bestDist = dist
 					bestCf = cf
+					bestInst = child
 				end
 			end
 		end
 	end
-	return bestCf
+
+	return bestCf, bestInst
+end
+
+local function fireSellRemoteOnce()
+	if not areaSellRemote then return end
+	pcall(function()
+		if areaSellRemote:IsA("RemoteEvent") then
+			areaSellRemote:FireServer()
+		elseif areaSellRemote:IsA("RemoteFunction") then
+			areaSellRemote:InvokeServer()
+		end
+	end)
 end
 
 local function performAutoSell()
@@ -420,44 +483,59 @@ local function performAutoSell()
 	end
 
 	local root = getRootPart()
-	local oldCf = root and root.CFrame
+	if not root then
+		return false, "No character"
+	end
 
-	-- Try firing AreaSell in current location first
-	pcall(function()
-		if areaSellRemote:IsA("RemoteEvent") then
-			areaSellRemote:FireServer()
-		elseif areaSellRemote:IsA("RemoteFunction") then
-			areaSellRemote:InvokeServer()
-		end
-	end)
+	-- Save exact position before moving so we return safely above the ground
+	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 
+	-- 1. Try firing AreaSell right where we stand first
+	fireSellRemoteOnce()
 	task.wait(0.25)
 
-	-- If still full, move to SellHut area and fire AreaSell
-	if isBackpackFull() and root then
-		local hutCf = findSellHutCFrame(root.Position)
-		if hutCf then
-			setStatus("Moving to Sell area...")
-			teleportNear(hutCf)
-			task.wait(0.25)
-			pcall(function()
-				if areaSellRemote:IsA("RemoteEvent") then
-					areaSellRemote:FireServer()
-				elseif areaSellRemote:IsA("RemoteFunction") then
-					areaSellRemote:InvokeServer()
-				end
-			end)
-			task.wait(0.25)
-			if oldCf then
-				teleportNear(oldCf)
-			end
+	if not isBackpackFull() then
+		-- Hide popup locally just in case UI lags behind server clear
+		local gui = playerGui:FindFirstChild("Gui")
+		local fullGui = gui and gui:FindFirstChild("Popups") and gui.Popups:FindFirstChild("BackpackFull")
+		if fullGui and fullGui:IsA("GuiObject") then
+			fullGui.Visible = false
+		end
+		return true, "Sold in place"
+	end
+
+	-- 2. Move to nearest SellHut once, sell, wait until cleared, and return cleanly
+	local hutCf = findNearestSellHut(root.Position)
+	if not hutCf then
+		return false, "SellHut not found"
+	end
+
+	setStatus("Moving to SellHut...")
+	moveToCFrameSafe(hutCf, 3.5)
+
+	local sellDeadline = os.clock() + 3.0
+	while runtime.active and os.clock() < sellDeadline do
+		fireSellRemoteOnce()
+		task.wait(0.3)
+		if not isBackpackFull() then
+			break
 		end
 	end
 
-	return true, "AreaSell fired"
+	-- Force-clear popup UI lag before returning so we don't immediately re-trigger
+	local gui = playerGui:FindFirstChild("Gui")
+	local fullGui = gui and gui:FindFirstChild("Popups") and gui.Popups:FindFirstChild("BackpackFull")
+	if fullGui and fullGui:IsA("GuiObject") then
+		fullGui.Visible = false
+	end
+
+	setStatus("Returning...")
+	moveToCFrameSafe(returnCf, 2.5)
+
+	return true, "Sold & returned"
 end
 
--- Digging (low-lag target lookup)
+-- Auto Dig: STRICTLY directly beneath the player's feet
 
 local function getEquippedDigRemote()
 	local char = player.Character
@@ -473,86 +551,70 @@ local function getEquippedDigRemote()
 	return nil, nil
 end
 
-local function findNearbyDigPart(rootPos)
-	local bestPart
-	local bestDist = 35
+local function findDigTargetUnderPlayer()
+	local char = player.Character
+	local root = getRootPart()
+	if not char or not root then return nil end
 
-	-- Check top-level and 1-level-deep workspace children first to avoid heavy GetDescendants() lag
-	for _, obj in ipairs(workspace:GetChildren()) do
-		if obj:IsA("BasePart") then
-			local dist = (obj.Position - rootPos).Magnitude
-			if dist < bestDist and (
-				string.find(string.lower(obj.Name), "sand", 1, true)
-				or string.find(string.lower(obj.Name), "dig", 1, true)
-				or obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
-			) then
-				bestDist = dist
-				bestPart = obj
-			end
-		elseif obj:IsA("Folder") or obj:IsA("Model") then
-			for _, sub in ipairs(obj:GetChildren()) do
-				if sub:IsA("BasePart") then
-					local dist = (sub.Position - rootPos).Magnitude
-					if dist < bestDist and (
-						string.find(string.lower(sub.Name), "sand", 1, true)
-						or string.find(string.lower(sub.Name), "dig", 1, true)
-						or sub.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
-					) then
-						bestDist = dist
-						bestPart = sub
-					end
-				end
-			end
-		end
+	-- 1. Primary: straight-down raycast directly under your feet
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { char }
+	rayParams.IgnoreWater = true
+
+	local rayResult = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), rayParams)
+	if rayResult and rayResult.Instance and rayResult.Instance:IsA("BasePart") then
+		return rayResult.Instance
 	end
 
-	-- Fallback to getnilinstances() if parts are streamed/nil-parented
-	if not bestPart and typeof(getnilinstances) == "function" then
+	-- 2. Fallback: check nil-parented coordinate-named sand blocks strictly within 3 studs horizontally below feet
+	if typeof(getnilinstances) == "function" then
+		local bestPart
+		local bestYDiff = math.huge
 		pcall(function()
 			for _, obj in ipairs(getnilinstances()) do
 				if obj:IsA("BasePart") and obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-					local dist = (obj.Position - rootPos).Magnitude
-					if dist < bestDist then
-						bestDist = dist
+					local dx = math.abs(obj.Position.X - root.Position.X)
+					local dz = math.abs(obj.Position.Z - root.Position.Z)
+					local dy = root.Position.Y - obj.Position.Y
+					if dx <= 3.0 and dz <= 3.0 and dy >= 0 and dy <= 10.0 and dy < bestYDiff then
+						bestYDiff = dy
 						bestPart = obj
 					end
 				end
 			end
 		end)
+		if bestPart then
+			return bestPart
+		end
 	end
 
-	return bestPart
+	return nil
 end
 
 local function performAutoDig()
 	local _, remoteClick = getEquippedDigRemote()
 	if not remoteClick then
-		return false, "Equip a tool with RemoteClick"
+		return false, "Equip a shovel/drill"
 	end
 
-	local root = getRootPart()
-	local target = root and findNearbyDigPart(root.Position)
+	local target = findDigTargetUnderPlayer()
+	if not target then
+		return false, "No sand directly under you"
+	end
 
 	local ok, err = pcall(function()
 		if remoteClick:IsA("RemoteEvent") then
-			if target then
-				remoteClick:FireServer(target)
-			else
-				remoteClick:FireServer()
-			end
+			remoteClick:FireServer(target)
 		elseif remoteClick:IsA("RemoteFunction") then
-			if target then
-				remoteClick:InvokeServer(target)
-			else
-				remoteClick:InvokeServer()
-			end
+			remoteClick:InvokeServer(target)
 		end
 	end)
 
 	return ok, err
 end
 
--- Upgrades (using CheckIfOwned(itemName) + Checkout)
+-- Upgrades (CheckIfOwned + Checkout)
 
 local TOOL_CATALOG = {
 	{ name = "Spade", price = 100 },
@@ -717,15 +779,15 @@ task.spawn(function()
 				return
 			end
 
-			if runtime.autoDig and now >= runtime.digCooldownUntil then
+			if runtime.autoDig and not runtime.busy and now >= runtime.digCooldownUntil then
 				runtime.phase = "dig"
 				local dug, digErr = performAutoDig()
 				if dug then
-					setStatus("Digging")
+					setStatus("Digging under you")
 					runtime.digCooldownUntil = now + 0.35
 				else
 					setStatus("Dig: " .. tostring(digErr))
-					runtime.digCooldownUntil = now + 1
+					runtime.digCooldownUntil = now + 0.8
 				end
 			end
 
@@ -735,10 +797,13 @@ task.spawn(function()
 					runtime.phase = "sell"
 					local _, msg = performAutoSell()
 					setStatus(msg)
-					runtime.sellCooldownUntil = now + 2
+					-- Cooldown prevents immediate re-teleport if BackpackFull UI takes a moment to clear
+					runtime.sellCooldownUntil = os.clock() + 4.5
 					runtime.busy = false
 				else
-					setStatus("Auto Sell: Ready")
+					if not runtime.autoDig then
+						setStatus("Auto Sell: Ready")
+					end
 				end
 			end
 
@@ -748,11 +813,11 @@ task.spawn(function()
 				local coins = getPlayerCoins()
 				if coins == nil then
 					setStatus("Cannot read coins")
-					runtime.upgradeCooldownUntil = now + 2
+					runtime.upgradeCooldownUntil = os.clock() + 2
 				else
 					local bought, msg = tryUpgrade(coins)
 					setStatus(msg)
-					runtime.upgradeCooldownUntil = bought and (now + 1) or (now + 4)
+					runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 4)
 				end
 				runtime.busy = false
 			end
