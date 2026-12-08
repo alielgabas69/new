@@ -68,6 +68,8 @@ local runtime = {
 	digCooldownUntil = 0,
 	rebirthCooldownUntil = 0,
 	statsSyncCooldownUntil = 0,
+	timerReturnCooldownUntil = 0,
+	wasTimeZero = false,
 	ownedCache = {},
 	connections = {},
 }
@@ -120,7 +122,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.4"
+titleBar.Text = "SAND AUTO HUB v4.5"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -362,7 +364,7 @@ local function syncStatsSafe(force)
 	if not force and now < runtime.statsSyncCooldownUntil then
 		return
 	end
-	runtime.statsSyncCooldownUntil = now + 4
+	runtime.statsSyncCooldownUntil = now + 5
 
 	if not getStatsRemote or not getStatsRemote:IsA("RemoteFunction") then
 		return
@@ -520,6 +522,112 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
+-- TimeLeft popup watcher: return to nearest sand block when timer hits 0
+
+local function isTimeLeftAtZero()
+	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
+	local popups = gui and gui:FindFirstChild("Popups")
+	local timeLeftGui = popups and popups:FindFirstChild("TimeLeft")
+	if not timeLeftGui then
+		return false
+	end
+
+	local function textIsZero(txt)
+		if type(txt) ~= "string" then return false end
+		local cleaned = string.lower(txt):gsub("[%s,]", "")
+		if cleaned == "" then return false end
+		-- Match 0, 0s, 00:00, 0:00, 0.0, etc.
+		local num = tonumber(cleaned:match("^([%d%.]+)"))
+		if num ~= nil and num <= 0 then
+			return true
+		end
+		if cleaned:match("^0+:0+$") then
+			return true
+		end
+		return false
+	end
+
+	if (timeLeftGui:IsA("TextLabel") or timeLeftGui:IsA("TextButton")) and textIsZero(timeLeftGui.Text) then
+		return true
+	end
+
+	for _, desc in ipairs(timeLeftGui:GetDescendants()) do
+		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and textIsZero(desc.Text) then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function findNearestSandBlock(originPos)
+	local bestCf
+	local bestDist = math.huge
+
+	local function checkPart(part)
+		if not part or not part:IsA("BasePart") then return end
+		local lowerName = string.lower(part.Name)
+		if string.find(lowerName, "sand", 1, true)
+			or string.find(lowerName, "dig", 1, true)
+			or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+			local cf = part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
+			local dist = (cf.Position - originPos).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestCf = cf
+			end
+		end
+	end
+
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child:IsA("BasePart") then
+			checkPart(child)
+		elseif child:IsA("Folder") or child:IsA("Model") then
+			for _, sub in ipairs(child:GetChildren()) do
+				if sub:IsA("BasePart") then
+					checkPart(sub)
+				end
+			end
+		end
+	end
+
+	return bestCf
+end
+
+local function returnToNearestSandIfTimerExpired()
+	local now = os.clock()
+	local zeroNow = isTimeLeftAtZero()
+
+	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
+		runtime.wasTimeZero = true
+		runtime.busy = true
+		runtime.phase = "timer_return"
+		setStatus("TimeLeft hit 0 - waiting teleport...")
+		task.wait(0.6)
+
+		local root = getRootPart()
+		if root then
+			local nearestSand = findNearestSandBlock(root.Position)
+			if nearestSand then
+				setStatus("Moving to nearest sand...")
+				moveToCFrameSafe(nearestSand, 3.0)
+				setStatus("Back on sand")
+			else
+				setStatus("No sand block found nearby")
+			end
+		end
+
+		runtime.timerReturnCooldownUntil = os.clock() + 3.0
+		runtime.phase = "idle"
+		runtime.busy = false
+		return true
+	elseif not zeroNow then
+		runtime.wasTimeZero = false
+	end
+
+	return false
+end
+
 local function fireSellRemoteOnce()
 	if not areaSellRemote then return end
 	pcall(function()
@@ -658,11 +766,11 @@ local function equipSlotOne(itemName)
 	local pressedKey = pcall(function()
 		local vim = game:GetService("VirtualInputManager")
 		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-		task.wait(0.05)
+		task.wait(0.04)
 		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 	end)
 
-	task.wait(0.2)
+	task.wait(0.15)
 
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -834,9 +942,20 @@ local BACKPACK_CATALOG = {
 	{ name = "Rainbow Rock", price = 100000000000 },
 }
 
-local function isSkippedUpgrade(itemName)
-	return SKIP_UPGRADE_ITEMS[string.lower(itemName)] == true
+local ALL_UPGRADE_CANDIDATES = {}
+for _, item in ipairs(TOOL_CATALOG) do
+	if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
+		table.insert(ALL_UPGRADE_CANDIDATES, { category = "Shovel", name = item.name, price = item.price })
+	end
 end
+for _, item in ipairs(BACKPACK_CATALOG) do
+	if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
+		table.insert(ALL_UPGRADE_CANDIDATES, { category = "Backpack", name = item.name, price = item.price })
+	end
+end
+table.sort(ALL_UPGRADE_CANDIDATES, function(a, b)
+	return a.price < b.price
+end)
 
 local function isItemOwned(itemName)
 	local key = string.lower(itemName)
@@ -857,30 +976,18 @@ local function isItemOwned(itemName)
 	return false
 end
 
-local function tryUpgradeNoMatterWhat()
+local function tryUpgradePaced()
 	if not checkoutRemote then
 		return false, "Checkout remote missing"
 	end
 
 	syncStatsSafe(false)
 
-	local candidates = {}
-	for _, item in ipairs(TOOL_CATALOG) do
-		if not isSkippedUpgrade(item.name) then
-			table.insert(candidates, { category = "Shovel", name = item.name, price = item.price })
+	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
+		if not runtime.active or not runtime.autoUpgrade then
+			return false, "Stopped"
 		end
-	end
-	for _, item in ipairs(BACKPACK_CATALOG) do
-		if not isSkippedUpgrade(item.name) then
-			table.insert(candidates, { category = "Backpack", name = item.name, price = item.price })
-		end
-	end
 
-	table.sort(candidates, function(a, b)
-		return a.price < b.price
-	end)
-
-	for _, entry in ipairs(candidates) do
 		if not isItemOwned(entry.name) then
 			setStatus("Upgrading: " .. entry.name)
 			local ok = pcall(function()
@@ -893,13 +1000,16 @@ local function tryUpgradeNoMatterWhat()
 			if ok then
 				runtime.ownedCache[string.lower(entry.name)] = true
 				if entry.category == "Shovel" then
-					task.wait(0.2)
+					task.wait(0.12)
 					equipSlotOne(entry.name)
 				end
 				syncStatsSafe(true)
 				return true, "Upgraded: " .. entry.name
 			end
 		end
+
+		-- Light pacing between checks so it stays quick without spamming remotes
+		task.wait(0.04)
 	end
 
 	return false, "All non-skipped items checked"
@@ -933,7 +1043,7 @@ local function tryRebirth(coins)
 		table.clear(runtime.ownedCache)
 		task.wait(0.35)
 		closeGiveRewardPopup()
-		task.wait(0.25)
+		task.wait(0.2)
 		equipSlotOne()
 		syncStatsSafe(true)
 		return true, "Rebirthed & equipped 1"
@@ -953,12 +1063,12 @@ task.spawn(function()
 				if root then
 					local dug, digErr = performAutoDig()
 					if dug then
-						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" then
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" then
 							setStatus("Digging under you")
 						end
 						runtime.digCooldownUntil = now + 0.15
 					else
-						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" then
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" then
 							setStatus("Dig: " .. tostring(digErr))
 						end
 						runtime.digCooldownUntil = now + 0.5
@@ -972,7 +1082,7 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Auto Sell -> Auto Upgrade -> Auto Rebirth
+-- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
 
 task.spawn(function()
 	syncStatsSafe(true)
@@ -983,6 +1093,10 @@ task.spawn(function()
 			local root = getRootPart()
 			if not root then
 				setStatus("Waiting for character...")
+				return
+			end
+
+			if not runtime.busy and returnToNearestSandIfTimerExpired() then
 				return
 			end
 
@@ -1004,13 +1118,13 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 3: Auto Upgrade (no matter what)
+			-- Priority 3: Auto Upgrade (fast & paced)
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "upgrade"
-				local upgraded, msg = tryUpgradeNoMatterWhat()
+				local upgraded, msg = tryUpgradePaced()
 				setStatus(msg)
-				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 1.2) or (os.clock() + 3)
+				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.35) or (os.clock() + 1.0)
 				runtime.phase = "idle"
 				runtime.busy = false
 			end
@@ -1045,7 +1159,7 @@ task.spawn(function()
 			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
 		end
 
-		task.wait(0.2)
+		task.wait(0.15)
 	end
 
 	cleanupConnections()
