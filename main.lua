@@ -120,7 +120,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4"
+titleBar.Text = "SAND AUTO HUB v4.1"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -652,6 +652,45 @@ local function performAutoDig()
 	return ok, err
 end
 
+-- Equip slot 1 after buying a new tool/shovel
+
+local function equipSlotOne(itemName)
+	local pressedKey = pcall(function()
+		local vim = game:GetService("VirtualInputManager")
+		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+		task.wait(0.05)
+		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+	end)
+
+	task.wait(0.2)
+
+	-- Fallback: if key press didn't equip the newly bought tool from Backpack, equip it directly
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if hum and backpack then
+		local alreadyEquipped = char:FindFirstChild(itemName)
+		if not alreadyEquipped then
+			local tool = backpack:FindFirstChild(itemName)
+			if not tool then
+				for _, child in ipairs(backpack:GetChildren()) do
+					if child:IsA("Tool") and string.lower(child.Name) == string.lower(itemName) then
+						tool = child
+						break
+					end
+				end
+			end
+			if tool and tool:IsA("Tool") then
+				pcall(function()
+					hum:EquipTool(tool)
+				end)
+			end
+		end
+	end
+
+	return pressedKey
+end
+
 -- Upgrades (CheckIfOwned + Checkout)
 
 local SKIP_UPGRADE_ITEMS = {
@@ -808,6 +847,10 @@ local function tryUpgrade(coins)
 			end)
 			if ok then
 				runtime.ownedCache[string.lower(entry.name)] = true
+				if entry.category == "Shovel" then
+					task.wait(0.2)
+					equipSlotOne(entry.name)
+				end
 				syncStatsSafe(true)
 				return true, "Bought: " .. entry.name
 			end
