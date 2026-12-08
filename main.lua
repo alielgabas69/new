@@ -273,6 +273,9 @@ end
 
 -- General helpers
 
+-- Forward declaration: triggerGuiButton uses this before the shop helpers below.
+local isVisibleGui
+
 local function parseNumber(raw)
 	if type(raw) ~= "string" then return nil end
 	local lower = string.lower(raw):gsub(",", "")
@@ -572,7 +575,7 @@ end
 
 -- Shop discovery helpers
 
-local function isVisibleGui(object)
+isVisibleGui = function(object)
 	if not object or not object:IsA("GuiObject") then
 		return false
 	end
