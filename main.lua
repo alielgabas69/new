@@ -710,18 +710,21 @@ local function findBuyButton(shop)
 	-- GuiButton, so accept the visible Buy container; triggerGuiButton()
 	-- will locate its clickable descendant when a purchase is attempted.
 	local namedBuy = shop:FindFirstChild("Buy", true)
-	if namedBuy and namedBuy:IsA("GuiObject") and isVisibleGui(namedBuy) then
+	if namedBuy then
+		-- The confirmed hierarchy is UpgradeShop.Buy.Coins. Some game
+		-- versions use a non-button container for Buy and put the actual
+		-- GuiButton deeper inside it. Prefer a clickable descendant, but
+		-- retain the container as the price/scan handle when none is found.
 		if namedBuy:IsA("GuiButton") then
 			return namedBuy
 		end
 		for _, descendant in ipairs(namedBuy:GetDescendants()) do
-			if descendant:IsA("GuiButton") and isVisibleGui(descendant) then
+			if descendant:IsA("GuiButton") then
 				return descendant
 			end
 		end
-		-- The visible Buy frame itself proves the upgrade panel is open.
-		-- Keep it as the handle; activation will safely fail if it has no
-		-- clickable child, instead of rejecting the whole category scan.
+		-- Even if this node is a Folder or other container, it is the
+		-- confirmed Buy branch. triggerGuiButton() will search descendants.
 		return namedBuy
 	end
 
@@ -771,8 +774,17 @@ local function getUpgradeShopGui()
 
 	-- Prefer the game's known name if it exists and is visible.
 	local named = gui:FindFirstChild("UpgradeShop", true)
-	if named and named:IsA("GuiObject") and isVisibleGui(named) then
-		return named
+	if named and named:IsA("GuiObject") then
+		local itemName = named:FindFirstChild("ItemName", true)
+		local buyContainer = named:FindFirstChild("Buy", true)
+		-- Use the exact hierarchy supplied for this game. Checking the
+		-- selected-item label avoids depending on a button's display text
+		-- or on whether Buy itself is a GuiButton versus a Frame.
+		if isVisibleGui(named)
+			or (itemName and isVisibleGui(itemName))
+			or (buyContainer and isVisibleGui(buyContainer)) then
+			return named
+		end
 	end
 
 	-- Otherwise discover the visible panel containing the Buy button.
@@ -1394,7 +1406,14 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 			categoryFrame = getCategoryFrame()
 			shop = getUpgradeShopGui()
 
-			if shop and isVisibleGui(shop) and findBuyButton(shop) then
+			local exactShop = playerGui:FindFirstChild("Gui")
+				and playerGui.Gui:FindFirstChild("UpgradeShop")
+			local selectedName = exactShop and exactShop:FindFirstChild("ItemName")
+			local buyContainer = exactShop and exactShop:FindFirstChild("Buy")
+			local itemPanelVisible = shop and isVisibleGui(shop)
+				and ((selectedName and isVisibleGui(selectedName))
+					or (buyContainer and isVisibleGui(buyContainer)))
+			if itemPanelVisible then
 				opened = true
 				break
 			end
