@@ -365,21 +365,48 @@ local function triggerGuiButton(object)
 		return false
 	end
 
-	if object:IsA("GuiButton") then
-		return pcall(function()
-			object:Activate()
-		end)
-	end
-
-	for _, descendant in ipairs(object:GetDescendants()) do
-		if descendant:IsA("GuiButton") and descendant.Visible then
-			return pcall(function()
-				descendant:Activate()
-			end)
+	local button = object
+	if not button:IsA("GuiButton") then
+		button = nil
+		for _, descendant in ipairs(object:GetDescendants()) do
+			if descendant:IsA("GuiButton") and isVisibleGui(descendant) then
+				button = descendant
+				break
+			end
 		end
 	end
 
-	return false
+	if not button then
+		return false
+	end
+
+	local attempted = false
+
+	-- Try standard Roblox GuiButton activation first.
+	local activateOk = pcall(function()
+		button:Activate()
+	end)
+	attempted = attempted or activateOk
+
+	-- Do not return early if Activate errors. Some executor/game
+	-- combinations expose the click signals but reject Activate().
+	if typeof(firesignal) == "function" then
+		local activatedOk = pcall(function()
+			firesignal(button.Activated)
+		end)
+		attempted = attempted or activatedOk
+
+		if button:IsA("TextButton") or button:IsA("ImageButton") then
+			local clickOk = pcall(function()
+				firesignal(button.MouseButton1Click)
+			end)
+			attempted = attempted or clickOk
+		end
+	end
+
+	-- This only reports that at least one activation method was callable.
+	-- The caller must still verify that the expected panel actually opened.
+	return attempted
 end
 
 -- Character and movement helpers
@@ -1260,9 +1287,8 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 		end
 
 		local opened = false
-		local clickFallbackTried = false
 
-		for attempt = 1, 30 do
+		for _ = 1, 30 do
 			if not runtime.active or not runtime.autoUpgrade then
 				break
 			end
@@ -1275,17 +1301,6 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 			if shop and isVisibleGui(shop) and findBuyButton(shop) then
 				opened = true
 				break
-			end
-
-			-- If Activate did not switch the selector, try the click
-			-- event once as a compatibility fallback.
-			if attempt == 10 and not clickFallbackTried
-				and categoryFrame and isVisibleGui(categoryFrame)
-				and typeof(firesignal) == "function" then
-				clickFallbackTried = true
-				pcall(function()
-					firesignal(categoryButton.MouseButton1Click)
-				end)
 			end
 		end
 
