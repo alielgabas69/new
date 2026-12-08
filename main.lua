@@ -273,8 +273,22 @@ end
 
 -- General helpers
 
--- Forward declaration: triggerGuiButton uses this before the shop helpers below.
-local isVisibleGui
+-- Visibility helper is defined before any function that calls it.
+-- This avoids executor/Lua scope issues from a later assignment.
+local function isVisibleGui(object)
+	if not object or not object:IsA("GuiObject") then
+		return false
+	end
+
+	local current = object
+	while current and current ~= playerGui do
+		if current:IsA("GuiObject") and not current.Visible then
+			return false
+		end
+		current = current.Parent
+	end
+	return true
+end
 
 local function parseNumber(raw)
 	if type(raw) ~= "string" then return nil end
@@ -574,23 +588,6 @@ local function isBackpackFull()
 end
 
 -- Shop discovery helpers
-
-isVisibleGui = function(object)
-	if not object or not object:IsA("GuiObject") then
-		return false
-	end
-
-	local current = object
-
-	while current and current ~= playerGui do
-		if current:IsA("GuiObject") and not current.Visible then
-			return false
-		end
-		current = current.Parent
-	end
-
-	return true
-end
 
 local function getText(object)
 	if object:IsA("TextLabel") or object:IsA("TextButton") then
