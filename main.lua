@@ -970,6 +970,27 @@ local function getItemCost(category, buyButton, shop)
 	return listedPrice
 end
 
+local function isAreaLocked(shop)
+	if not shop then return false end
+
+	for _, object in ipairs(shop:GetDescendants()) do
+		if (object:IsA("TextLabel") or object:IsA("TextButton"))
+			and isVisibleGui(object) then
+			local message = normalizeUiText(object.Text)
+
+			-- Example shown in the game: "Only Available at Candy Area".
+			-- Treat area-restricted items as unavailable in the current area.
+			if string.find(message, "onlyavailableat", 1, true)
+				or string.find(message, "availableonlyat", 1, true)
+				or string.find(message, "notavailableinthisarea", 1, true) then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
 local function snapshotShopState(shop)
 	local values = {}
 	local valueCount = 0
@@ -1035,6 +1056,7 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 	local seenStates = {}
 	local directionButton
 	local scanComplete = false
+	local sawKnownItem = false
 
 	for step = 1, 80 do
 		if not runtime.active or not runtime.autoUpgrade then
@@ -1048,19 +1070,23 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 
 		local state = snapshotShopState(shop)
 		if seenStates[state] then
-			scanComplete = true
+			scanComplete = sawKnownItem
 			break
 		end
 		seenStates[state] = true
 
 		local itemName, _, excluded = getKnownItemInfo(category, shop)
+		if itemName then
+			sawKnownItem = true
+		end
+		local areaLocked = isAreaLocked(shop)
 		local currentBuyButton = findBuyButton(shop)
 		local currentButtonText = currentBuyButton
 			and string.lower(getText(currentBuyButton)) or ""
 		local alreadyOwned = string.find(currentButtonText, "equip", 1, true) ~= nil
 		local cost = getItemCost(category, currentBuyButton, shop)
 
-		if cost and cost > 0 and not excluded and not alreadyOwned then
+		if cost and cost > 0 and not excluded and not alreadyOwned and not areaLocked then
 			if not lowestCost or cost < lowestCost then
 				lowestCost = cost
 				bestState = state
@@ -1069,6 +1095,8 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 				"Checking " .. (category == "Shovel" and "Tools" or "Backpacks")
 				.. ": " .. tostring(cost)
 			)
+		elseif areaLocked then
+			setStatus("Skipping area-locked item: " .. tostring(itemName or "unknown item"))
 		elseif excluded then
 			setStatus("Skipping excluded upgrade")
 		end
@@ -1082,7 +1110,7 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 		if not directionButton then
 			-- No carousel navigation controls are visible; this is a single-item
 			-- shop only if at least one known item was successfully identified.
-			scanComplete = lowestCost ~= nil
+			scanComplete = sawKnownItem
 			break
 		end
 
@@ -1121,13 +1149,19 @@ local function scanAndPurchase(category, shop, buyButton, coins, allowPurchase)
 		if not moved then
 			-- The available controls could not move the carousel. Do not
 			-- claim a full scan unless we have identified at least one item.
-			scanComplete = lowestCost ~= nil
+			scanComplete = sawKnownItem
 			break
 		end
 	end
 
-	if not lowestCost or not scanComplete then
+	if not scanComplete then
 		return false, lowestCost, false
+	end
+
+	-- A category can be fully scanned but have no items available in this area.
+	-- Return a completed scan with no cost so the other category can still be used.
+	if not lowestCost then
+		return false, nil, true
 	end
 
 	if not allowPurchase then
@@ -1409,14 +1443,18 @@ local function scanBothCategoriesAndPurchase()
 		local _, cost, complete, detail =
 			openCategoryAndScan(category, nil, false)
 
-		if not complete or not cost then
+		if not complete then
 			local categoryName = category == "Shovel" and "Tools" or "Backpacks"
 			return false, false,
 				categoryName .. " check failed: " ..
-				tostring(detail or "No matching item price was found")
+				tostring(detail or "Item scanning did not complete")
 		end
 
-		costs[category] = cost
+		-- nil means every recognized item in this category was unavailable
+		-- (for example, locked to another area); continue with the other category.
+		if cost then
+			costs[category] = cost
+		end
 
 		if index < #categories then
 			if not returnToCategoryPicker() then
@@ -1429,8 +1467,8 @@ local function scanBothCategoriesAndPurchase()
 	local backpackCost = costs.Backpack
 	local shovelCost = costs.Shovel
 
-	if not backpackCost or not shovelCost then
-		return false, false, "One or both prices are missing"
+	if not backpackCost and not shovelCost then
+		return false, true, "No available upgrades in this area"
 	end
 
 	-- Read the balance again after both price checks.
@@ -1440,8 +1478,8 @@ local function scanBothCategoriesAndPurchase()
 		return false, false, "Could not read current coin balance"
 	end
 
-	local backpackAffordable = currentCoins >= backpackCost
-	local shovelAffordable = currentCoins >= shovelCost
+	local backpackAffordable = backpackCost ~= nil and currentCoins >= backpackCost
+	local shovelAffordable = shovelCost ~= nil and currentCoins >= shovelCost
 
 	setStatus(
 		"Both checked | Coins: " .. tostring(currentCoins) ..
