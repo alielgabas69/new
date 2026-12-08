@@ -660,10 +660,12 @@ local function findCategoryButton(category, categoryFrame)
 				normalizeUiText(object.Name),
 				normalizeUiText(getText(object)),
 			}
+			local candidateCount = 2
 
 			for _, child in ipairs(object:GetDescendants()) do
 				if child:IsA("TextLabel") or child:IsA("TextButton") then
-					candidates[#candidates + 1] = normalizeUiText(child.Text)
+					candidateCount = candidateCount + 1
+					candidates[candidateCount] = normalizeUiText(child.Text)
 				end
 			end
 
@@ -929,12 +931,14 @@ end
 
 local function snapshotShopState(shop)
 	local values = {}
+	local valueCount = 0
 
 	if shop then
 		for _, object in ipairs(shop:GetDescendants()) do
 			if (object:IsA("TextLabel") or object:IsA("TextButton"))
 				and isVisibleGui(object) then
-				values[#values + 1] = object.Name .. ":" .. tostring(object.Text)
+				valueCount = valueCount + 1
+				values[valueCount] = object.Name .. ":" .. tostring(object.Text)
 			end
 		end
 	end
