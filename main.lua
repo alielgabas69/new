@@ -120,7 +120,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.1"
+titleBar.Text = "SAND AUTO HUB v4.2"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -664,7 +664,6 @@ local function equipSlotOne(itemName)
 
 	task.wait(0.2)
 
-	-- Fallback: if key press didn't equip the newly bought tool from Backpack, equip it directly
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local backpack = player:FindFirstChildOfClass("Backpack")
@@ -817,7 +816,7 @@ local function tryUpgrade(coins)
 		return false, "Checkout remote missing"
 	end
 
-	syncOwnedFromStats(false)
+	syncStatsSafe(false)
 
 	local candidates = {}
 	for _, item in ipairs(TOOL_CATALOG) do
