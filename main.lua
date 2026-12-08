@@ -55,6 +55,7 @@ end
 local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
 
 local runtime = {
+	phase = "initializing",
 	active = true,
 	tag = sessionTag,
 	autoSell = false,
@@ -806,46 +807,59 @@ local function getUpgradeShopGui()
 	end
 
 	local categoryFrame = getCategoryFrame()
-
-	-- Prefer the game's known name if it exists and is visible.
 	local named = gui:FindFirstChild("UpgradeShop", true)
 	if named and named:IsA("GuiObject") then
+		-- IMPORTANT: Gui.UpgradeShop can remain visible while the category
+		-- picker is open. The parent being Visible is NOT proof that an item
+		-- panel has opened. Require one of the exact item-panel controls.
 		local itemName = named:FindFirstChild("ItemName", true)
 		local buyContainer = named:FindFirstChild("Buy", true)
-		-- Use the exact hierarchy supplied for this game. Checking the
-		-- selected-item label avoids depending on a button's display text
-		-- or on whether Buy itself is a GuiButton versus a Frame.
-		if isVisibleGui(named)
-			or (itemName and isVisibleGui(itemName))
-			or (buyContainer and isVisibleGui(buyContainer)) then
+		local buyCoins = buyContainer and buyContainer:FindFirstChild("Coins", true)
+
+		local itemNameVisible = itemName and isVisibleGui(itemName)
+		local buyCoinsVisible = buyCoins and isVisibleGui(buyCoins)
+		local buyButtonVisible = false
+		if buyContainer then
+			if buyContainer:IsA("GuiButton") and isVisibleGui(buyContainer) then
+				buyButtonVisible = true
+			else
+				for _, descendant in ipairs(buyContainer:GetDescendants()) do
+					if descendant:IsA("GuiButton") and isVisibleGui(descendant) then
+						buyButtonVisible = true
+						break
+					end
+				end
+			end
+		end
+
+		if isVisibleGui(named) and (itemNameVisible or buyCoinsVisible or buyButtonVisible) then
 			return named
 		end
 	end
 
-	-- Otherwise discover the visible panel containing the Buy button.
+	-- Fallback discovery is allowed only when the category picker is not
+	-- the visible panel. This prevents the selector's own buttons from
+	-- being mistaken for an item purchase panel.
+	if categoryFrame and isVisibleGui(categoryFrame) then
+		return nil
+	end
+
 	local buyButton = findBuyButton(gui)
-
-	if buyButton then
+	if buyButton and isVisibleGui(buyButton) then
 		local ancestor = buyButton.Parent
-
 		for _ = 1, 10 do
 			if not ancestor or ancestor == gui then
 				break
 			end
-
-			if ancestor:IsA("GuiObject")
-				and isVisibleGui(ancestor)
-				and ancestor ~= categoryFrame then
+			if ancestor:IsA("GuiObject") and isVisibleGui(ancestor) then
 				return ancestor
 			end
-
 			ancestor = ancestor.Parent
 		end
 	end
 
 	return nil
 end
-
 -- Known upgrade prices supplied by the user.
 -- Keys are normalized so capitalization, spaces, and punctuation do not matter.
 
@@ -1402,6 +1416,10 @@ local function openCategoryAndScan(category, coins, allowPurchase)
 	local categoryFrame = getCategoryFrame()
 	local shop = getUpgradeShopGui()
 
+	if categoryFrame and isVisibleGui(categoryFrame) then
+		shop = nil
+	end
+
 	if not (shop and isVisibleGui(shop)) then
 		if not categoryFrame or not isVisibleGui(categoryFrame) then
 			setStatus("Category selector not found")
@@ -1607,6 +1625,7 @@ task.spawn(function()
 		and screenGui.Parent do
 
 		local okTick, tickError = pcall(function()
+			runtime.phase = "main loop"
 			local now = os.clock()
 			local root = getRootPart()
 
@@ -1668,6 +1687,7 @@ task.spawn(function()
 				and not runtime.busy
 				and now >= runtime.upgradeCooldownUntil then
 
+				runtime.phase = "read coins"
 				local coins = getPlayerCoins()
 
 				if coins == nil then
@@ -1689,6 +1709,7 @@ task.spawn(function()
 					return
 				end
 
+				runtime.phase = "travel to upgrade shop"
 				setStatus("Going to upgrade shop")
 				moveToCFrame(hutCFrame, hutInstance, true)
 
@@ -1725,6 +1746,7 @@ task.spawn(function()
 					return
 				end
 
+				runtime.phase = "scan both categories"
 				local bought, bothChecked, result =
 					scanBothCategoriesAndPurchase()
 
@@ -1759,7 +1781,7 @@ task.spawn(function()
 
 		if not okTick then
 			runtime.busy = false
-			setStatus("Error: " .. tostring(tickError))
+			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickError))
 		end
 
 		task.wait(0.25)
