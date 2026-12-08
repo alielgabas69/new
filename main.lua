@@ -120,7 +120,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.3"
+titleBar.Text = "SAND AUTO HUB v4.4"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -857,7 +857,7 @@ local function isItemOwned(itemName)
 	return false
 end
 
-local function tryUpgrade(coins)
+local function tryUpgradeNoMatterWhat()
 	if not checkoutRemote then
 		return false, "Checkout remote missing"
 	end
@@ -866,12 +866,12 @@ local function tryUpgrade(coins)
 
 	local candidates = {}
 	for _, item in ipairs(TOOL_CATALOG) do
-		if item.price <= coins and not isSkippedUpgrade(item.name) then
+		if not isSkippedUpgrade(item.name) then
 			table.insert(candidates, { category = "Shovel", name = item.name, price = item.price })
 		end
 	end
 	for _, item in ipairs(BACKPACK_CATALOG) do
-		if item.price <= coins and not isSkippedUpgrade(item.name) then
+		if not isSkippedUpgrade(item.name) then
 			table.insert(candidates, { category = "Backpack", name = item.name, price = item.price })
 		end
 	end
@@ -882,7 +882,7 @@ local function tryUpgrade(coins)
 
 	for _, entry in ipairs(candidates) do
 		if not isItemOwned(entry.name) then
-			setStatus("Buying: " .. entry.name)
+			setStatus("Upgrading: " .. entry.name)
 			local ok = pcall(function()
 				if checkoutRemote:IsA("RemoteEvent") then
 					checkoutRemote:FireServer(entry.name)
@@ -897,12 +897,12 @@ local function tryUpgrade(coins)
 					equipSlotOne(entry.name)
 				end
 				syncStatsSafe(true)
-				return true, "Bought: " .. entry.name
+				return true, "Upgraded: " .. entry.name
 			end
 		end
 	end
 
-	return false, "No affordable unowned item"
+	return false, "All non-skipped items checked"
 end
 
 -- Auto Rebirth
@@ -942,7 +942,37 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
--- Main loop
+-- 1. Dedicated priority loop: Auto Dig runs first and keeps digging whenever enabled
+
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if runtime.autoDig and not runtime.busy then
+			local now = os.clock()
+			if now >= runtime.digCooldownUntil then
+				local root = getRootPart()
+				if root then
+					local dug, digErr = performAutoDig()
+					if dug then
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" then
+							setStatus("Digging under you")
+						end
+						runtime.digCooldownUntil = now + 0.15
+					else
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" then
+							setStatus("Dig: " .. tostring(digErr))
+						end
+						runtime.digCooldownUntil = now + 0.5
+					end
+				end
+			end
+			task.wait(0.08)
+		else
+			task.wait(0.15)
+		end
+	end
+end)
+
+-- 2. Secondary loop: Auto Sell -> Auto Upgrade -> Auto Rebirth
 
 task.spawn(function()
 	syncStatsSafe(true)
@@ -960,18 +990,7 @@ task.spawn(function()
 				syncStatsSafe(false)
 			end
 
-			if runtime.autoDig and not runtime.busy and now >= runtime.digCooldownUntil then
-				runtime.phase = "dig"
-				local dug, digErr = performAutoDig()
-				if dug then
-					setStatus("Digging under you")
-					runtime.digCooldownUntil = now + 0.35
-				else
-					setStatus("Dig: " .. tostring(digErr))
-					runtime.digCooldownUntil = now + 0.8
-				end
-			end
-
+			-- Priority 2: Auto Sell
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
@@ -979,12 +998,24 @@ task.spawn(function()
 					local _, msg = performAutoSell()
 					setStatus(msg)
 					runtime.sellCooldownUntil = os.clock() + 4.5
+					runtime.phase = "idle"
 					runtime.busy = false
-				elseif not runtime.autoDig and not runtime.autoRebirth and not runtime.autoUpgrade then
-					setStatus("Auto Sell: Ready")
+					return
 				end
 			end
 
+			-- Priority 3: Auto Upgrade (no matter what)
+			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
+				runtime.busy = true
+				runtime.phase = "upgrade"
+				local upgraded, msg = tryUpgradeNoMatterWhat()
+				setStatus(msg)
+				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 1.2) or (os.clock() + 3)
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+
+			-- Priority 4: Auto Rebirth
 			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "rebirth"
@@ -997,31 +1028,20 @@ task.spawn(function()
 					setStatus(msg)
 					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
 				end
-				runtime.busy = false
-			end
-
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
-				runtime.busy = true
-				runtime.phase = "upgrade"
-				local coins = getPlayerCoins()
-				if coins == nil then
-					setStatus("Cannot read coins")
-					runtime.upgradeCooldownUntil = os.clock() + 2
-				else
-					local bought, msg = tryUpgrade(coins)
-					setStatus(msg)
-					runtime.upgradeCooldownUntil = bought and (os.clock() + 1.5) or (os.clock() + 4)
-				end
+				runtime.phase = "idle"
 				runtime.busy = false
 			end
 
 			if not runtime.busy and not anyToggleEnabled() then
 				setStatus("Idle")
+			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
+				setStatus("Auto Sell: Ready")
 			end
 		end)
 
 		if not okTick then
 			runtime.busy = false
+			runtime.phase = "idle"
 			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
 		end
 
