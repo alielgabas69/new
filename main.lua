@@ -133,7 +133,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.5"
+titleBar.Text = "SAND AUTO HUB v5.7"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -862,7 +862,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades: Buy highest affordable item and skip cheaper items in that category
+-- Upgrades: Shovel + Backpack + Pet (buy highest affordable item and skip cheaper ones)
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
 	["c4"] = true,
@@ -879,6 +879,7 @@ local SKIP_UPGRADE_ITEMS = {
 	["superstorge"] = true,
 	["superstorge 2"] = true,
 	["superstorge 3"] = true,
+	["dark pegasus"] = true,
 }
 
 local TOOL_CATALOG = {
@@ -968,20 +969,191 @@ local BACKPACK_CATALOG = {
 	{ name = "Rainbow Rock", price = 100000000000 },
 }
 
-local ALL_UPGRADE_CANDIDATES = {}
-for _, item in ipairs(TOOL_CATALOG) do
-	if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
-		table.insert(ALL_UPGRADE_CANDIDATES, { category = "Shovel", name = item.name, price = item.price })
+local PET_CATALOG = {
+	{ name = "Duck", price = 7500 },
+	{ name = "Squid", price = 14000 },
+	{ name = "Hedgehog", price = 27000 },
+	{ name = "Snow Fairy", price = 33750 },
+	{ name = "Turtle", price = 34000 },
+	{ name = "Cat", price = 43000 },
+	{ name = "Duckling", price = 49000 },
+	{ name = "Ocelot", price = 52500 },
+	{ name = "Red Orb", price = 53750 },
+	{ name = "Elephant", price = 61250 },
+	{ name = "Fighter Jet", price = 67187 },
+	{ name = "Parrot", price = 80000 },
+	{ name = "Candy", price = 100000 },
+	{ name = "Alpaca", price = 110000 },
+	{ name = "Eyepatch Parrot", price = 125000 },
+	{ name = "Elf", price = 125000 },
+	{ name = "Iguana", price = 150000 },
+	{ name = "White Orb", price = 150000 },
+	{ name = "Gummy Bear", price = 156250 },
+	{ name = "Penguin", price = 170000 },
+	{ name = "Shark", price = 205000 },
+	{ name = "Siamese Cat", price = 256250 },
+	{ name = "Hound", price = 256250 },
+	{ name = "Crab", price = 256250 },
+	{ name = "Seagull", price = 260000 },
+	{ name = "Crocodile", price = 300000 },
+	{ name = "Octopus", price = 320312 },
+	{ name = "Eagle", price = 375000 },
+	{ name = "Robot Dog", price = 450000 },
+	{ name = "Sloth", price = 500000 },
+	{ name = "Robot", price = 1500000 },
+	{ name = "Panda", price = 2500000 },
+	{ name = "Rocket Cat", price = 3125000 },
+	{ name = "Robot Horse", price = 3125000 },
+	{ name = "Red Panda", price = 7500000 },
+	{ name = "RC Tank", price = 12500000 },
+	{ name = "Doge", price = 17500000 },
+	{ name = "Polar Bear", price = 35000000 },
+	{ name = "Walrus", price = 43750000 },
+	{ name = "Dragon", price = 50000000 },
+	{ name = "Seahorse", price = 62500000 },
+	{ name = "Pony", price = 65000000 },
+	{ name = "Robot Bunny", price = 72500000 },
+	{ name = "Phoenix", price = 87500000 },
+	{ name = "Fairy", price = 90625000 },
+	{ name = "Donuts", price = 100000000 },
+	{ name = "Unicorn", price = 125000000 },
+	{ name = "Black Orb", price = 125000000 },
+	{ name = "Dinosaur", price = 150000000 },
+	{ name = "Pegasus", price = 200000000 },
+	{ name = "Magical Frog", price = 500000000 },
+	{ name = "Snowman", price = 625000000 },
+	{ name = "Monkey", price = 1000000000 },
+	{ name = "Car", price = 1500000000 },
+	{ name = "Butterfly", price = 2500000000 },
+	{ name = "Pufferfish", price = 5000000000 },
+	{ name = "Pinata", price = 10000000000 },
+	{ name = "Ship", price = 15000000000 },
+	{ name = "Santa", price = 18000000000 },
+	{ name = "Booga", price = 20000000000 },
+	{ name = "Jellyfish", price = 30000000000 },
+	{ name = "Swamp Monster", price = 35000000000 },
+	{ name = "Magical Umbrella", price = 40000000000 },
+	{ name = "Snow Fox", price = 60000000000 },
+	{ name = "Gurt", price = 80000000000 },
+	{ name = "Blue Doge", price = 100000000000 },
+	{ name = "Blimp", price = 250000000000 },
+	{ name = "Moon", price = 337500000000 },
+	{ name = "Satellites", price = 500000000000 },
+	{ name = "Pink Jellyfish", price = 550000000000 },
+	{ name = "K-9", price = 650000000000 },
+}
+
+local function extractPriceFromInstance(inst)
+	if not inst then return nil end
+
+	for _, attrName in ipairs({ "Price", "Cost", "Coins", "Value" }) do
+		local attrVal = inst:GetAttribute(attrName)
+		local parsed = parseNumber(attrVal)
+		if parsed ~= nil and parsed > 0 then
+			return parsed
+		end
 	end
-end
-for _, item in ipairs(BACKPACK_CATALOG) do
-	if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
-		table.insert(ALL_UPGRADE_CANDIDATES, { category = "Backpack", name = item.name, price = item.price })
+
+	for _, child in ipairs(inst:GetDescendants()) do
+		if child:IsA("NumberValue") or child:IsA("IntValue") then
+			local lower = string.lower(child.Name)
+			if lower == "price" or lower == "cost" or lower == "coins" or lower == "value" then
+				local val = tonumber(child.Value)
+				if val and val > 0 then
+					return val
+				end
+			end
+		elseif child:IsA("TextLabel") or child:IsA("TextButton") then
+			local lower = string.lower(child.Name)
+			if string.find(lower, "price", 1, true)
+				or string.find(lower, "cost", 1, true)
+				or string.find(lower, "coin", 1, true) then
+				local val = parseNumber(child.Text)
+				if val ~= nil and val > 0 then
+					return val
+				end
+			end
+		end
 	end
+
+	return nil
 end
-table.sort(ALL_UPGRADE_CANDIDATES, function(a, b)
-	return a.price > b.price
-end)
+
+local function collectPetEntries()
+	local entries = {}
+	local seen = {}
+
+	local function addPet(name, price)
+		if type(name) ~= "string" or name == "" then return end
+		local lower = string.lower(name)
+		if SKIP_UPGRADE_ITEMS[lower] or seen[lower] then return end
+		if type(price) ~= "number" or price <= 0 then return end
+		seen[lower] = true
+		table.insert(entries, {
+			category = "Pet",
+			name = name,
+			price = price,
+		})
+	end
+
+	for _, item in ipairs(PET_CATALOG) do
+		addPet(item.name, item.price)
+	end
+
+	local petsFolder = ReplicatedStorage:FindFirstChild("Pets")
+	if petsFolder then
+		for _, child in ipairs(petsFolder:GetChildren()) do
+			local price = extractPriceFromInstance(child)
+			addPet(child.Name, price)
+		end
+	end
+
+	local selectUpgradeCat = StarterGui:FindFirstChild("Gui")
+		and StarterGui.Gui:FindFirstChild("SelectUpgradeCategory")
+	local petCatUi = selectUpgradeCat and selectUpgradeCat:FindFirstChild("Pet")
+	if petCatUi then
+		for _, desc in ipairs(petCatUi:GetDescendants()) do
+			if desc:IsA("GuiObject") then
+				local price = extractPriceFromInstance(desc)
+				if price then
+					local petName = desc:GetAttribute("PetName")
+						or desc:GetAttribute("ItemName")
+						or desc.Name
+					addPet(petName, price)
+				end
+			end
+		end
+	end
+
+	return entries
+end
+
+local function buildUpgradeCandidates()
+	local list = {}
+	local petEntries = collectPetEntries()
+
+	for _, item in ipairs(TOOL_CATALOG) do
+		if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
+			table.insert(list, { category = "Shovel", name = item.name, price = item.price })
+		end
+	end
+	for _, item in ipairs(BACKPACK_CATALOG) do
+		if not SKIP_UPGRADE_ITEMS[string.lower(item.name)] then
+			table.insert(list, { category = "Backpack", name = item.name, price = item.price })
+		end
+	end
+	for _, item in ipairs(petEntries) do
+		table.insert(list, item)
+	end
+
+	table.sort(list, function(a, b)
+		return a.price > b.price
+	end)
+
+	return list
+end
+
+local ALL_UPGRADE_CANDIDATES = buildUpgradeCandidates()
 
 local function hasToolInInventory(itemName)
 	local char = player.Character
@@ -1020,7 +1192,7 @@ end
 
 local function isItemOwnedOrSkipped(entry)
 	local key = string.lower(entry.name)
-	if runtime.ownedCache[key] == true or runtime.skippedCache[key] == true then
+	if SKIP_UPGRADE_ITEMS[key] or runtime.ownedCache[key] == true or runtime.skippedCache[key] == true then
 		return true
 	end
 
@@ -1053,6 +1225,10 @@ local function tryUpgradeSmart()
 
 	checkIfRebirthOccurred()
 
+	if #ALL_UPGRADE_CANDIDATES == 0 then
+		ALL_UPGRADE_CANDIDATES = buildUpgradeCandidates()
+	end
+
 	local coins = getPlayerCoins()
 	if coins == nil then
 		return false, "Cannot read coins"
@@ -1076,7 +1252,7 @@ local function tryUpgradeSmart()
 		return false, "No affordable upgrade (" .. tostring(math.floor(coins)) .. ")"
 	end
 
-	setStatus("Upgrading: " .. chosenEntry.name)
+	setStatus("Upgrading (" .. chosenEntry.category .. "): " .. chosenEntry.name)
 	local ok = pcall(function()
 		if checkoutRemote:IsA("RemoteEvent") then
 			checkoutRemote:FireServer(chosenEntry.name)
@@ -1216,7 +1392,7 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 3: Auto Upgrade
+			-- Priority 3: Auto Upgrade (Shovel + Backpack + Pet)
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "upgrade"
