@@ -122,7 +122,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.7"
+titleBar.Text = "SAND AUTO HUB v4.9"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -682,7 +682,7 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
--- Auto Dig: STRICTLY directly beneath the player's feet
+-- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
 
 local function getEquippedDigRemote()
 	local char = player.Character
@@ -879,7 +879,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades (CheckIfOwned + Checkout)
+-- Upgrades (CheckIfOwned + Checkout with post-purchase verification)
 
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
@@ -1001,20 +1001,29 @@ table.sort(ALL_UPGRADE_CANDIDATES, function(a, b)
 	return a.price < b.price
 end)
 
+local function queryRemoteOwnership(itemName)
+	if not checkIfOwnedRemote or not checkIfOwnedRemote:IsA("RemoteFunction") then
+		return nil
+	end
+	local ok, res = pcall(function()
+		return checkIfOwnedRemote:InvokeServer(itemName)
+	end)
+	if ok and type(res) == "boolean" then
+		return res
+	end
+	return nil
+end
+
 local function isItemOwned(itemName)
 	local key = string.lower(itemName)
 	if runtime.ownedCache[key] == true then
 		return true
 	end
 
-	if checkIfOwnedRemote and checkIfOwnedRemote:IsA("RemoteFunction") then
-		local ok, res = pcall(function()
-			return checkIfOwnedRemote:InvokeServer(itemName)
-		end)
-		if ok and res == true then
-			runtime.ownedCache[key] = true
-			return true
-		end
+	local serverOwned = queryRemoteOwnership(itemName)
+	if serverOwned == true then
+		runtime.ownedCache[key] = true
+		return true
 	end
 
 	return false
@@ -1026,6 +1035,7 @@ local function tryUpgradePaced()
 	end
 
 	syncStatsSafe(false)
+	local coinsBefore = getPlayerCoins()
 
 	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
 		if not runtime.active or not runtime.autoUpgrade then
@@ -1041,14 +1051,22 @@ local function tryUpgradePaced()
 					checkoutRemote:InvokeServer(entry.name)
 				end
 			end)
+
 			if ok then
-				runtime.ownedCache[string.lower(entry.name)] = true
-				if entry.category == "Shovel" then
-					equipSlotOne(entry.name)
-					runtime.digCooldownUntil = 0
+				task.wait(0.15)
+				local confirmed = queryRemoteOwnership(entry.name)
+				local coinsAfter = getPlayerCoins()
+				local coinsSpent = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter < coinsBefore)
+
+				if confirmed == true or coinsSpent then
+					runtime.ownedCache[string.lower(entry.name)] = true
+					if entry.category == "Shovel" then
+						equipSlotOne(entry.name)
+						runtime.digCooldownUntil = 0
+					end
+					syncStatsSafe(true)
+					return true, "Upgraded: " .. entry.name
 				end
-				syncStatsSafe(true)
-				return true, "Upgraded: " .. entry.name
 			end
 		end
 
@@ -1058,7 +1076,7 @@ local function tryUpgradePaced()
 	return false, "All non-skipped items checked"
 end
 
--- Auto Rebirth
+-- Auto Rebirth (with post-rebirth verification)
 
 local function tryRebirth(coins)
 	if not rebirthRemote then
@@ -1083,13 +1101,23 @@ local function tryRebirth(coins)
 	end)
 
 	if ok then
-		table.clear(runtime.ownedCache)
 		task.wait(0.35)
-		closeGiveRewardPopup()
-		equipSlotOne()
-		runtime.digCooldownUntil = 0
-		syncStatsSafe(true)
-		return true, "Rebirthed & equipped 1"
+		local coinsAfter = getPlayerCoins()
+		local nextCost = getRebirthCost()
+		local stateChanged = (coinsAfter ~= nil and coinsAfter < coins)
+			or (nextCost ~= nil and nextCost ~= needed)
+			or (coinsAfter == nil and nextCost == nil)
+
+		if stateChanged then
+			table.clear(runtime.ownedCache)
+			closeGiveRewardPopup()
+			equipSlotOne()
+			runtime.digCooldownUntil = 0
+			syncStatsSafe(true)
+			return true, "Rebirthed & equipped 1"
+		end
+
+		return false, "Rebirth not confirmed"
 	end
 
 	return false, "Rebirth failed: " .. tostring(err)
