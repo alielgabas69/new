@@ -69,6 +69,7 @@ local runtime = {
 	autoUpgrade = false,
 	autoDig = false,
 	autoRebirth = false,
+	backpackFullSignal = false,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
@@ -110,9 +111,44 @@ end
 -- Remotes
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
+local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
+
+local function markBackpackFullFromEvent()
+	if not runtime.active then return end
+	runtime.backpackFullSignal = true
+	if runtime.autoSell then
+		runtime.sellCooldownUntil = 0
+	end
+end
+
+if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
+	trackConnection(backpackFullRemote.OnClientEvent:Connect(function()
+		markBackpackFullFromEvent()
+	end))
+
+	if typeof(getconnections) == "function" and typeof(hookfunction) == "function" then
+		local hooked = {}
+		for _, conn in ipairs(getconnections(backpackFullRemote.OnClientEvent)) do
+			local fn = conn.Function
+			if type(fn) == "function" and not hooked[fn] then
+				hooked[fn] = true
+				local okHook = pcall(function()
+					local old
+					old = hookfunction(fn, function(...)
+						markBackpackFullFromEvent()
+						return old(...)
+					end)
+				end)
+				if not okHook then
+					hooked[fn] = nil
+				end
+			end
+		end
+	end
+end
 
 -- UI
 local screenGui = Instance.new("ScreenGui")
@@ -135,7 +171,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.0"
+titleBar.Text = "SAND AUTO HUB v6.1"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -438,11 +474,15 @@ local function checkIfRebirthOccurred()
 	end
 end
 
-local function isBackpackFull()
+local function isBackpackPopupVisible()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
 	local fullGui = popups and popups:FindFirstChild("BackpackFull")
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
+end
+
+local function isBackpackFull()
+	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
 -- Stabilized movement (used for timer above-sand return only)
@@ -633,18 +673,23 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
+	local coinsBefore = getPlayerCoins()
 	setStatus("Selling in place...")
 	local sellDeadline = os.clock() + 1.5
 	repeat
 		fireSellRemoteOnce()
 		task.wait(0.25)
-	until not runtime.active or not runtime.autoSell or not isBackpackFull() or os.clock() >= sellDeadline
+	until not runtime.active or not runtime.autoSell or os.clock() >= sellDeadline
 
-	if not isBackpackFull() then
+	local coinsAfter = getPlayerCoins()
+	local soldSomething = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore)
+	runtime.backpackFullSignal = false
+
+	if soldSomething or not isBackpackPopupVisible() then
 		return true, "Sold in place"
 	end
 
-	return false, "Backpack still full (in place)"
+	return false, "Sell in place unconfirmed"
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
@@ -1372,14 +1417,14 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (in place only)
+			-- Priority 2: Auto Sell (in place only, triggered by BackpackFull event or popup)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
 					runtime.phase = "sell"
 					local _, msg = performAutoSell()
 					setStatus(msg)
-					runtime.sellCooldownUntil = os.clock() + 4.5
+					runtime.sellCooldownUntil = os.clock() + 1.0
 					runtime.phase = "idle"
 					runtime.busy = false
 					return
@@ -1406,30 +1451,4 @@ task.spawn(function()
 					runtime.phase = "rebirth"
 					local rebirthed, msg = tryRebirth(coins)
 					setStatus(msg)
-					runtime.rebirthCooldownUntil = rebirthed and 0 or (os.clock() + 0.15)
-					runtime.phase = "idle"
-					runtime.busy = false
-				elseif coins == nil then
-					setStatus("Cannot read coins")
-					runtime.rebirthCooldownUntil = os.clock() + 1.0
-				end
-			end
-
-			if not runtime.busy and not anyToggleEnabled() then
-				setStatus("Idle")
-			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
-				setStatus("Auto Sell: Ready")
-			end
-		end)
-
-		if not okTick then
-			runtime.busy = false
-			runtime.phase = "idle"
-			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
-		end
-
-		task.wait(0.1)
-	end
-
-	cleanupConnections()
-end)
+					runtime.rebirthCooldownUntil = rebirthed and
