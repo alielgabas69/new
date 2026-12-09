@@ -525,13 +525,26 @@ local function isTimeLeftAtZero()
 		if type(txt) ~= "string" then return false end
 		local cleaned = string.lower(txt):gsub("[%s,]", "")
 		if cleaned == "" then return false end
-		local num = tonumber(cleaned:match("^([%d%.]+)"))
-		if num ~= nil and num <= 0 then
-			return true
+
+		-- Check clock-style timers as complete values. Do not treat "00:30"
+		-- as zero just because the minutes component starts with zero.
+		local hours, minutes, seconds = cleaned:match("(%d+):(%d+):(%d+)")
+		if hours and minutes and seconds then
+			return tonumber(hours) == 0 and tonumber(minutes) == 0 and tonumber(seconds) == 0
 		end
-		if cleaned:match("^0+:0+$") then
-			return true
+
+		local first, second = cleaned:match("(%d+):(%d+)")
+		if first and second then
+			return tonumber(first) == 0 and tonumber(second) == 0
 		end
+
+		-- Also support timers displayed as a plain numeric number of seconds.
+		local numericText = cleaned:match("^%d+%.?%d*$")
+		if numericText then
+			local num = tonumber(numericText)
+			return num ~= nil and num <= 0
+		end
+
 		return false
 	end
 
@@ -631,7 +644,7 @@ local function returnToNearestSandIfTimerExpired()
 
 		if savedDigPosition then
 			-- Wait for the game's automatic exit teleport (or character respawn).
-			local teleportDeadline = os.clock() + 20
+			local teleportDeadline = os.clock() + 30
 			local gameTeleported = false
 
 			while runtime.active and os.clock() < teleportDeadline do
