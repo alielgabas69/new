@@ -128,26 +128,6 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 	trackConnection(backpackFullRemote.OnClientEvent:Connect(function()
 		markBackpackFullFromEvent()
 	end))
-
-	if typeof(getconnections) == "function" and typeof(hookfunction) == "function" then
-		local hooked = {}
-		for _, conn in ipairs(getconnections(backpackFullRemote.OnClientEvent)) do
-			local fn = conn.Function
-			if type(fn) == "function" and not hooked[fn] then
-				hooked[fn] = true
-				local okHook = pcall(function()
-					local old
-					old = hookfunction(fn, function(...)
-						markBackpackFullFromEvent()
-						return old(...)
-					end)
-				end)
-				if not okHook then
-					hooked[fn] = nil
-				end
-			end
-		end
-	end
 end
 
 -- UI
@@ -171,7 +151,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.1"
+titleBar.Text = "SAND AUTO HUB v6.2"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -772,8 +752,10 @@ end
 local function pressKeyOneFast()
 	pcall(function()
 		local vim = game:GetService("VirtualInputManager")
-		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+		if vim and typeof(vim.SendKeyEvent) == "function" then
+			vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+		end
 	end)
 end
 
@@ -1451,4 +1433,30 @@ task.spawn(function()
 					runtime.phase = "rebirth"
 					local rebirthed, msg = tryRebirth(coins)
 					setStatus(msg)
-					runtime.rebirthCooldownUntil = rebirthed and
+					runtime.rebirthCooldownUntil = rebirthed and 0 or (os.clock() + 0.15)
+					runtime.phase = "idle"
+					runtime.busy = false
+				elseif coins == nil then
+					setStatus("Cannot read coins")
+					runtime.rebirthCooldownUntil = os.clock() + 1.0
+				end
+			end
+
+			if not runtime.busy and not anyToggleEnabled() then
+				setStatus("Idle")
+			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
+				setStatus("Auto Sell: Ready")
+			end
+		end)
+
+		if not okTick then
+			runtime.busy = false
+			runtime.phase = "idle"
+			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
+		end
+
+		task.wait(0.1)
+	end
+
+	cleanupConnections()
+end)
