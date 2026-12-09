@@ -14,6 +14,13 @@ end
 
 local playerGui = player:WaitForChild("PlayerGui")
 
+local function clearDict(t)
+	if type(t) ~= "table" then return end
+	for k in pairs(t) do
+		t[k] = nil
+	end
+end
+
 local function resolveUiParent()
 	local hui
 	pcall(function()
@@ -90,7 +97,7 @@ local function cleanupConnections()
 			conn:Disconnect()
 		end)
 	end
-	table.clear(runtime.connections)
+	clearDict(runtime.connections)
 end
 
 -- Remotes
@@ -102,7 +109,6 @@ local getStatsRemote = eventsFolder and eventsFolder:FindFirstChild("GetStats")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
 
 -- UI
-
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI_" .. sessionTag
 screenGui.ResetOnSpawn = false
@@ -123,7 +129,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.3"
+titleBar.Text = "SAND AUTO HUB v5.4"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -303,7 +309,6 @@ do
 end
 
 -- Helpers
-
 local function getRootPart()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
@@ -456,7 +461,6 @@ local function isBackpackFull()
 end
 
 -- Stabilized movement & Sell
-
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -524,7 +528,6 @@ local function findNearestSellHut(originPos)
 end
 
 -- TimeLeft popup watcher: return to nearest sand block when timer hits 0
-
 local function isTimeLeftAtZero()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -684,7 +687,6 @@ local function performAutoSell()
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
-
 local function getEquippedDigRemote()
 	local char = player.Character
 	if not char then return nil, nil end
@@ -761,7 +763,6 @@ local function performAutoDig()
 end
 
 -- Instant equip helper + Backpack.ChildAdded hook
-
 local function pressKeyOneFast()
 	pcall(function()
 		local vim = game:GetService("VirtualInputManager")
@@ -881,7 +882,6 @@ local function closeGiveRewardPopup()
 end
 
 -- Upgrades: Buy highest affordable item and skip cheaper items in that category
-
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
 	["c4"] = true,
@@ -1096,7 +1096,6 @@ local function tryUpgradeSmart()
 end
 
 -- Auto Rebirth (cleanly resets caches without stale GetStats overwrite)
-
 local function tryRebirth(coins)
 	if not rebirthRemote then
 		return false, "Rebirth remote missing"
@@ -1128,8 +1127,8 @@ local function tryRebirth(coins)
 			or (coinsAfter == nil and nextCost == nil)
 
 		if stateChanged then
-			table.clear(runtime.ownedCache)
-			table.clear(runtime.skippedCache)
+			clearDict(runtime.ownedCache)
+			clearDict(runtime.skippedCache)
 			runtime.statsSyncCooldownUntil = os.clock() + 10
 			closeGiveRewardPopup()
 			equipSlotOne()
@@ -1144,7 +1143,6 @@ local function tryRebirth(coins)
 end
 
 -- 1. Dedicated priority loop: Auto Dig runs first and keeps digging whenever enabled
-
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		if runtime.autoDig and not runtime.busy then
@@ -1174,7 +1172,6 @@ task.spawn(function()
 end)
 
 -- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
-
 task.spawn(function()
 	syncStatsSafe(true)
 
@@ -1215,3 +1212,43 @@ task.spawn(function()
 				runtime.phase = "upgrade"
 				local upgraded, msg = tryUpgradeSmart()
 				setStatus(msg)
+				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.25) or (os.clock() + 0.6)
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+
+			-- Priority 4: Auto Rebirth
+			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
+				runtime.busy = true
+				runtime.phase = "rebirth"
+				local coins = getPlayerCoins()
+				if coins == nil then
+					setStatus("Cannot read coins")
+					runtime.rebirthCooldownUntil = os.clock() + 2
+				else
+					local rebirthed, msg = tryRebirth(coins)
+					setStatus(msg)
+					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
+				end
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+
+			if not runtime.busy and not anyToggleEnabled() then
+				setStatus("Idle")
+			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
+				setStatus("Auto Sell: Ready")
+			end
+		end)
+
+		if not okTick then
+			runtime.busy = false
+			runtime.phase = "idle"
+			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
+		end
+
+		task.wait(0.15)
+	end
+
+	cleanupConnections()
+end)
