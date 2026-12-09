@@ -69,7 +69,6 @@ local runtime = {
 	autoUpgrade = false,
 	autoDig = false,
 	autoRebirth = false,
-	backpackFullSignal = false,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
@@ -111,24 +110,9 @@ end
 -- Remotes
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
-local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
-
-local function markBackpackFullFromEvent()
-	if not runtime.active then return end
-	runtime.backpackFullSignal = true
-	if runtime.autoSell then
-		runtime.sellCooldownUntil = 0
-	end
-end
-
-if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
-	trackConnection(backpackFullRemote.OnClientEvent:Connect(function()
-		markBackpackFullFromEvent()
-	end))
-end
 
 -- UI
 local screenGui = Instance.new("ScreenGui")
@@ -151,7 +135,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.2"
+titleBar.Text = "SAND AUTO HUB v5.9"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -454,18 +438,14 @@ local function checkIfRebirthOccurred()
 	end
 end
 
-local function isBackpackPopupVisible()
+local function isBackpackFull()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
 	local fullGui = popups and popups:FindFirstChild("BackpackFull")
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
-local function isBackpackFull()
-	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
-end
-
--- Stabilized movement (used for timer above-sand return only)
+-- Stabilized movement & Sell
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -493,6 +473,43 @@ local function moveToCFrameSafe(cf, yLift)
 	end
 	task.wait(0.08)
 	zeroCharacterVelocities(char, root)
+end
+
+local function getTargetCFrame(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5, 0)
+	elseif inst:IsA("Model") then
+		local ok, pivot = pcall(function() return inst:GetPivot() end)
+		if ok and typeof(pivot) == "CFrame" then
+			return pivot
+		end
+		local part = inst:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
+		end
+	end
+	return nil
+end
+
+local function findNearestSellHut(originPos)
+	local bestCf
+	local bestDist = math.huge
+
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child.Name == "SellHut" or string.find(string.lower(child.Name), "sell", 1, true) then
+			local cf = getTargetCFrame(child)
+			if cf then
+				local dist = (cf.Position - originPos).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestCf = cf
+				end
+			end
+		end
+	end
+
+	return bestCf
 end
 
 -- TimeLeft popup watcher: teleport above the topmost sand block when timer hits 0
@@ -642,7 +659,6 @@ local function fireSellRemoteOnce()
 	end)
 end
 
--- Auto Sell: ALWAYS sells in place without teleporting
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -653,23 +669,36 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	local coinsBefore = getPlayerCoins()
-	setStatus("Selling in place...")
-	local sellDeadline = os.clock() + 1.5
-	repeat
-		fireSellRemoteOnce()
-		task.wait(0.25)
-	until not runtime.active or not runtime.autoSell or os.clock() >= sellDeadline
+	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 
-	local coinsAfter = getPlayerCoins()
-	local soldSomething = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore)
-	runtime.backpackFullSignal = false
+	fireSellRemoteOnce()
+	task.wait(0.25)
 
-	if soldSomething or not isBackpackPopupVisible() then
+	if not isBackpackFull() then
 		return true, "Sold in place"
 	end
 
-	return false, "Sell in place unconfirmed"
+	local hutCf = findNearestSellHut(root.Position)
+	if not hutCf then
+		return false, "SellHut not found"
+	end
+
+	setStatus("Moving to SellHut...")
+	moveToCFrameSafe(hutCf, 3.5)
+
+	local sellDeadline = os.clock() + 3.0
+	while runtime.active and os.clock() < sellDeadline do
+		fireSellRemoteOnce()
+		task.wait(0.3)
+		if not isBackpackFull() then
+			break
+		end
+	end
+
+	setStatus("Returning...")
+	moveToCFrameSafe(returnCf, 2.5)
+
+	return true, "Sold & returned"
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
@@ -752,10 +781,8 @@ end
 local function pressKeyOneFast()
 	pcall(function()
 		local vim = game:GetService("VirtualInputManager")
-		if vim and typeof(vim.SendKeyEvent) == "function" then
-			vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-		end
+		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 	end)
 end
 
@@ -1399,14 +1426,14 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (in place only, triggered by BackpackFull event or popup)
+			-- Priority 2: Auto Sell
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
 					runtime.phase = "sell"
 					local _, msg = performAutoSell()
 					setStatus(msg)
-					runtime.sellCooldownUntil = os.clock() + 1.0
+					runtime.sellCooldownUntil = os.clock() + 4.5
 					runtime.phase = "idle"
 					runtime.busy = false
 					return
