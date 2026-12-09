@@ -92,13 +92,14 @@ local function cleanupConnections()
 	table.clear(runtime.connections)
 end
 
--- Remotes
+-- Remotes & Folders
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local getStatsRemote = eventsFolder and eventsFolder:FindFirstChild("GetStats")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
+local chestsFolder = ReplicatedStorage:FindFirstChild("Chests")
 
 -- UI
 
@@ -122,7 +123,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.7"
+titleBar.Text = "SAND AUTO HUB v4.8"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -682,7 +683,86 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
--- Auto Dig: STRICTLY directly beneath the player's feet
+-- Auto Dig: Reachable non-Common chests first (no TP), then strictly beneath player's feet
+
+local MAX_CHEST_REACH = 18
+
+local KNOWN_CHEST_NAMES = {}
+if chestsFolder then
+	for _, item in ipairs(chestsFolder:GetDescendants()) do
+		if string.lower(item.Name) ~= "common" and not string.find(string.lower(item.Name), "common", 1, true) then
+			KNOWN_CHEST_NAMES[string.lower(item.Name)] = true
+		end
+	end
+end
+
+local function isExcludedCommonChest(name)
+	local lower = string.lower(tostring(name))
+	return lower == "common" or lower == "common chest" or string.find(lower, "common", 1, true) ~= nil
+end
+
+local function isChestCandidate(inst)
+	if not inst then return false end
+	local lowerName = string.lower(inst.Name)
+	if isExcludedCommonChest(lowerName) then
+		return false
+	end
+
+	if KNOWN_CHEST_NAMES[lowerName] then
+		return true
+	end
+
+	if string.find(lowerName, "chest", 1, true) then
+		return true
+	end
+
+	return false
+end
+
+local function getInstanceWorldPosition(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.Position, inst
+	elseif inst:IsA("Model") then
+		local primary = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+		if primary then
+			return primary.Position, primary
+		end
+		local ok, pivot = pcall(function() return inst:GetPivot() end)
+		if ok and typeof(pivot) == "CFrame" then
+			return pivot.Position, primary
+		end
+	end
+	return nil
+end
+
+local function findNearestReachableChest()
+	local root = getRootPart()
+	if not root then return nil, nil end
+
+	local bestTarget
+	local bestName
+	local bestDist = MAX_CHEST_REACH
+
+	local function scanContainer(container)
+		for _, obj in ipairs(container:GetDescendants()) do
+			if isChestCandidate(obj) then
+				local pos, hitPart = getInstanceWorldPosition(obj)
+				if pos then
+					local dist = (pos - root.Position).Magnitude
+					if dist <= MAX_CHEST_REACH and dist < bestDist then
+						bestDist = dist
+						bestTarget = hitPart or obj
+						bestName = obj.Name
+					end
+				end
+			end
+		end
+	end
+
+	scanContainer(workspace)
+	return bestTarget, bestName
+end
 
 local function getEquippedDigRemote()
 	local char = player.Character
@@ -740,12 +820,24 @@ end
 local function performAutoDig()
 	local _, remoteClick = getEquippedDigRemote()
 	if not remoteClick then
-		return false, "Equip a shovel/drill"
+		return false, nil, "Equip a shovel/drill"
+	end
+
+	local chestTarget, chestName = findNearestReachableChest()
+	if chestTarget then
+		local ok, err = pcall(function()
+			if remoteClick:IsA("RemoteEvent") then
+				remoteClick:FireServer(chestTarget)
+			elseif remoteClick:IsA("RemoteFunction") then
+				remoteClick:InvokeServer(chestTarget)
+			end
+		end)
+		return ok, chestName or "Chest", err
 	end
 
 	local target = findDigTargetUnderPlayer()
 	if not target then
-		return false, "No sand directly under you"
+		return false, nil, "No sand directly under you"
 	end
 
 	local ok, err = pcall(function()
@@ -756,7 +848,7 @@ local function performAutoDig()
 		end
 	end)
 
-	return ok, err
+	return ok, nil, err
 end
 
 -- Instant equip helper + Backpack.ChildAdded hook
@@ -1104,10 +1196,14 @@ task.spawn(function()
 			if now >= runtime.digCooldownUntil then
 				local root = getRootPart()
 				if root then
-					local dug, digErr = performAutoDig()
+					local dug, chestHit, digErr = performAutoDig()
 					if dug then
 						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" then
-							setStatus("Digging under you")
+							if chestHit then
+								setStatus("Digging chest: " .. tostring(chestHit))
+							else
+								setStatus("Digging under you")
+							end
 						end
 						runtime.digCooldownUntil = now + 0.15
 					else
