@@ -74,15 +74,20 @@ local runtime = {
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
 	rebirthCooldownUntil = 0,
-	statsSyncCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
 	wasTimeZero = false,
+	lastKnownRebirthCost = nil,
 	ownedCache = {},
 	skippedCache = {},
 	connections = {},
 }
 
 _G.SandHubRuntime = runtime
+
+local function resetUpgradeProgress()
+	clearDict(runtime.ownedCache)
+	clearDict(runtime.skippedCache)
+end
 
 local function trackConnection(conn)
 	if conn then
@@ -105,7 +110,6 @@ local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
-local getStatsRemote = eventsFolder and eventsFolder:FindFirstChild("GetStats")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
 
 -- UI
@@ -129,7 +133,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.4"
+titleBar.Text = "SAND AUTO HUB v5.5"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -365,37 +369,6 @@ local function readNumericNode(node)
 	return nil
 end
 
-local function syncStatsSafe(force)
-	local now = os.clock()
-	if not force and now < runtime.statsSyncCooldownUntil then
-		return
-	end
-	runtime.statsSyncCooldownUntil = now + 8
-
-	if not getStatsRemote or not getStatsRemote:IsA("RemoteFunction") then
-		return
-	end
-
-	local ok, stats = pcall(function()
-		return table.pack(getStatsRemote:InvokeServer())
-	end)
-
-	if ok and stats then
-		for i = 1, stats.n do
-			local val = stats[i]
-			if type(val) == "table" then
-				for _, item in pairs(val) do
-					if type(item) == "string" then
-						runtime.ownedCache[string.lower(item)] = true
-					end
-				end
-			elseif type(val) == "string" and val ~= "" then
-				runtime.ownedCache[string.lower(val)] = true
-			end
-		end
-	end
-end
-
 local function getPlayerCoins()
 	local pGui = playerGui:FindFirstChild("Gui")
 	local sGui = StarterGui:FindFirstChild("Gui")
@@ -451,6 +424,16 @@ local function getRebirthCost()
 	end
 
 	return nil
+end
+
+local function checkIfRebirthOccurred()
+	local cost = getRebirthCost()
+	if cost ~= nil then
+		if runtime.lastKnownRebirthCost ~= nil and cost > runtime.lastKnownRebirthCost then
+			resetUpgradeProgress()
+		end
+		runtime.lastKnownRebirthCost = cost
+	end
 end
 
 local function isBackpackFull()
@@ -658,7 +641,6 @@ local function performAutoSell()
 	task.wait(0.25)
 
 	if not isBackpackFull() then
-		syncStatsSafe(true)
 		return true, "Sold in place"
 	end
 
@@ -681,7 +663,6 @@ local function performAutoSell()
 
 	setStatus("Returning...")
 	moveToCFrameSafe(returnCf, 2.5)
-	syncStatsSafe(true)
 
 	return true, "Sold & returned"
 end
@@ -1002,6 +983,28 @@ table.sort(ALL_UPGRADE_CANDIDATES, function(a, b)
 	return a.price > b.price
 end)
 
+local function hasToolInInventory(itemName)
+	local char = player.Character
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local targetLower = string.lower(itemName)
+
+	if char then
+		for _, child in ipairs(char:GetChildren()) do
+			if child:IsA("Tool") and string.lower(child.Name) == targetLower then
+				return true
+			end
+		end
+	end
+	if backpack then
+		for _, child in ipairs(backpack:GetChildren()) do
+			if child:IsA("Tool") and string.lower(child.Name) == targetLower then
+				return true
+			end
+		end
+	end
+	return false
+end
+
 local function queryRemoteOwnership(itemName)
 	if not checkIfOwnedRemote or not checkIfOwnedRemote:IsA("RemoteFunction") then
 		return nil
@@ -1015,13 +1018,18 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
-local function isItemOwnedOrSkipped(itemName)
-	local key = string.lower(itemName)
+local function isItemOwnedOrSkipped(entry)
+	local key = string.lower(entry.name)
 	if runtime.ownedCache[key] == true or runtime.skippedCache[key] == true then
 		return true
 	end
 
-	local serverOwned = queryRemoteOwnership(itemName)
+	if entry.category == "Shovel" and hasToolInInventory(entry.name) then
+		runtime.ownedCache[key] = true
+		return true
+	end
+
+	local serverOwned = queryRemoteOwnership(entry.name)
 	if serverOwned == true then
 		runtime.ownedCache[key] = true
 		return true
@@ -1043,6 +1051,8 @@ local function tryUpgradeSmart()
 		return false, "Checkout remote missing"
 	end
 
+	checkIfRebirthOccurred()
+
 	local coins = getPlayerCoins()
 	if coins == nil then
 		return false, "Cannot read coins"
@@ -1055,7 +1065,7 @@ local function tryUpgradeSmart()
 		end
 
 		if entry.price <= coins then
-			if not isItemOwnedOrSkipped(entry.name) then
+			if not isItemOwnedOrSkipped(entry) then
 				chosenEntry = entry
 				break
 			end
@@ -1080,8 +1090,9 @@ local function tryUpgradeSmart()
 		local confirmed = queryRemoteOwnership(chosenEntry.name)
 		local coinsAfter = getPlayerCoins()
 		local coinsSpent = (coinsAfter ~= nil and coinsAfter < coins)
+		local gotTool = (chosenEntry.category == "Shovel" and hasToolInInventory(chosenEntry.name))
 
-		if confirmed == true or coinsSpent then
+		if confirmed == true or coinsSpent or gotTool then
 			runtime.ownedCache[string.lower(chosenEntry.name)] = true
 			markCheaperItemsSkipped(chosenEntry)
 			if chosenEntry.category == "Shovel" then
@@ -1095,7 +1106,7 @@ local function tryUpgradeSmart()
 	return false, "Upgrade not confirmed"
 end
 
--- Auto Rebirth (cleanly resets caches without stale GetStats overwrite)
+-- Auto Rebirth (wipes caches cleanly on every rebirth)
 local function tryRebirth(coins)
 	if not rebirthRemote then
 		return false, "Rebirth remote missing"
@@ -1119,7 +1130,7 @@ local function tryRebirth(coins)
 	end)
 
 	if ok then
-		task.wait(0.35)
+		task.wait(0.4)
 		local coinsAfter = getPlayerCoins()
 		local nextCost = getRebirthCost()
 		local stateChanged = (coinsAfter ~= nil and coinsAfter < coins)
@@ -1127,13 +1138,14 @@ local function tryRebirth(coins)
 			or (coinsAfter == nil and nextCost == nil)
 
 		if stateChanged then
-			clearDict(runtime.ownedCache)
-			clearDict(runtime.skippedCache)
-			runtime.statsSyncCooldownUntil = os.clock() + 10
+			resetUpgradeProgress()
+			if nextCost ~= nil then
+				runtime.lastKnownRebirthCost = nextCost
+			end
 			closeGiveRewardPopup()
 			equipSlotOne()
 			runtime.digCooldownUntil = 0
-			return true, "Rebirthed & equipped 1"
+			return true, "Rebirthed & reset upgrades"
 		end
 
 		return false, "Rebirth not confirmed"
@@ -1173,7 +1185,7 @@ end)
 
 -- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
 task.spawn(function()
-	syncStatsSafe(true)
+	checkIfRebirthOccurred()
 
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
@@ -1184,12 +1196,10 @@ task.spawn(function()
 				return
 			end
 
+			checkIfRebirthOccurred()
+
 			if not runtime.busy and returnToNearestSandIfTimerExpired() then
 				return
-			end
-
-			if anyToggleEnabled() then
-				syncStatsSafe(false)
 			end
 
 			-- Priority 2: Auto Sell
