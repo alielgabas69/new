@@ -79,6 +79,7 @@ local runtime = {
 	lastKnownRebirthCost = nil,
 	ownedCache = {},
 	skippedCache = {},
+	highestBoughtPrice = {},
 	connections = {},
 }
 
@@ -87,6 +88,7 @@ _G.SandHubRuntime = runtime
 local function resetUpgradeProgress()
 	clearDict(runtime.ownedCache)
 	clearDict(runtime.skippedCache)
+	clearDict(runtime.highestBoughtPrice)
 end
 
 local function trackConnection(conn)
@@ -133,7 +135,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.7"
+titleBar.Text = "SAND AUTO HUB v5.9"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -510,7 +512,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: return to nearest sand block when timer hits 0
+-- TimeLeft popup watcher: teleport above the topmost sand block when timer hits 0
 local function isTimeLeftAtZero()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -546,38 +548,70 @@ local function isTimeLeftAtZero()
 	return false
 end
 
-local function findNearestSandBlock(originPos)
-	local bestCf
-	local bestDist = math.huge
+local function isSandCandidatePart(part)
+	if not part or not part:IsA("BasePart") then return false end
+	local lowerName = string.lower(part.Name)
+	return string.find(lowerName, "sand", 1, true) ~= nil
+		or string.find(lowerName, "dig", 1, true) ~= nil
+		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
+end
 
-	local function checkPart(part)
-		if not part or not part:IsA("BasePart") then return end
-		local lowerName = string.lower(part.Name)
-		if string.find(lowerName, "sand", 1, true)
-			or string.find(lowerName, "dig", 1, true)
-			or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-			local cf = part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
-			local dist = (cf.Position - originPos).Magnitude
-			if dist < bestDist then
-				bestDist = dist
-				bestCf = cf
-			end
+local function findAboveNearestSandBlock(originPos)
+	local sandParts = {}
+
+	local function collectPart(part)
+		if isSandCandidatePart(part) then
+			table.insert(sandParts, part)
 		end
 	end
 
 	for _, child in ipairs(workspace:GetChildren()) do
 		if child:IsA("BasePart") then
-			checkPart(child)
+			collectPart(child)
 		elseif child:IsA("Folder") or child:IsA("Model") then
 			for _, sub in ipairs(child:GetChildren()) do
 				if sub:IsA("BasePart") then
-					checkPart(sub)
+					collectPart(sub)
 				end
 			end
 		end
 	end
 
-	return bestCf
+	if #sandParts == 0 then
+		return nil
+	end
+
+	local nearestPart
+	local bestHorizDist = math.huge
+	for _, part in ipairs(sandParts) do
+		local dx = part.Position.X - originPos.X
+		local dz = part.Position.Z - originPos.Z
+		local horizDist = math.sqrt(dx * dx + dz * dz)
+		if horizDist < bestHorizDist then
+			bestHorizDist = horizDist
+			nearestPart = part
+		end
+	end
+
+	if not nearestPart then
+		return nil
+	end
+
+	local topPart = nearestPart
+	local highestTopY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
+
+	for _, part in ipairs(sandParts) do
+		if math.abs(part.Position.X - nearestPart.Position.X) <= 2.5
+			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 2.5 then
+			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
+			if partTopY > highestTopY then
+				highestTopY = partTopY
+				topPart = part
+			end
+		end
+	end
+
+	return CFrame.new(topPart.Position.X, highestTopY, topPart.Position.Z)
 end
 
 local function returnToNearestSandIfTimerExpired()
@@ -593,11 +627,11 @@ local function returnToNearestSandIfTimerExpired()
 
 		local root = getRootPart()
 		if root then
-			local nearestSand = findNearestSandBlock(root.Position)
-			if nearestSand then
-				setStatus("Moving to nearest sand...")
-				moveToCFrameSafe(nearestSand, 3.0)
-				setStatus("Back on sand")
+			local aboveSandCf = findAboveNearestSandBlock(root.Position)
+			if aboveSandCf then
+				setStatus("Teleporting above sand...")
+				moveToCFrameSafe(aboveSandCf, 6.0)
+				setStatus("Above sand block")
 			else
 				setStatus("No sand block found nearby")
 			end
@@ -862,7 +896,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades: Shovel + Backpack + Pet (buy highest affordable item and skip cheaper ones)
+-- Upgrades: Shovel + Backpack + Pet (buy highest affordable item and skip cheaper/skipped ones)
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
 	["c4"] = true,
@@ -1190,32 +1224,45 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
+local function markCheaperItemsSkipped(purchasedEntry)
+	local currentMax = runtime.highestBoughtPrice[purchasedEntry.category] or 0
+	if purchasedEntry.price > currentMax then
+		runtime.highestBoughtPrice[purchasedEntry.category] = purchasedEntry.price
+	end
+
+	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
+		if entry.category == purchasedEntry.category and entry.price <= runtime.highestBoughtPrice[purchasedEntry.category] then
+			runtime.skippedCache[string.lower(entry.name)] = true
+		end
+	end
+end
+
 local function isItemOwnedOrSkipped(entry)
 	local key = string.lower(entry.name)
 	if SKIP_UPGRADE_ITEMS[key] or runtime.ownedCache[key] == true or runtime.skippedCache[key] == true then
 		return true
 	end
 
+	local lifeMax = runtime.highestBoughtPrice[entry.category]
+	if lifeMax ~= nil and entry.price <= lifeMax then
+		runtime.skippedCache[key] = true
+		return true
+	end
+
 	if entry.category == "Shovel" and hasToolInInventory(entry.name) then
 		runtime.ownedCache[key] = true
+		markCheaperItemsSkipped(entry)
 		return true
 	end
 
 	local serverOwned = queryRemoteOwnership(entry.name)
 	if serverOwned == true then
 		runtime.ownedCache[key] = true
+		markCheaperItemsSkipped(entry)
 		return true
 	end
 
 	return false
-end
-
-local function markCheaperItemsSkipped(purchasedEntry)
-	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
-		if entry.category == purchasedEntry.category and entry.price < purchasedEntry.price then
-			runtime.skippedCache[string.lower(entry.name)] = true
-		end
-	end
 end
 
 local function tryUpgradeSmart()
@@ -1262,7 +1309,7 @@ local function tryUpgradeSmart()
 	end)
 
 	if ok then
-		task.wait(0.1)
+		task.wait(0.08)
 		local confirmed = queryRemoteOwnership(chosenEntry.name)
 		local coinsAfter = getPlayerCoins()
 		local coinsSpent = (coinsAfter ~= nil and coinsAfter < coins)
@@ -1282,7 +1329,7 @@ local function tryUpgradeSmart()
 	return false, "Upgrade not confirmed"
 end
 
--- Auto Rebirth (wipes caches cleanly on every rebirth)
+-- Auto Rebirth: fires immediately when coins can afford rebirth
 local function tryRebirth(coins)
 	if not rebirthRemote then
 		return false, "Rebirth remote missing"
@@ -1297,6 +1344,7 @@ local function tryRebirth(coins)
 		return false, "Need " .. tostring(needed) .. " coins"
 	end
 
+	setStatus("Rebirthing...")
 	local ok, err = pcall(function()
 		if rebirthRemote:IsA("RemoteEvent") then
 			rebirthRemote:FireServer()
@@ -1306,7 +1354,7 @@ local function tryRebirth(coins)
 	end)
 
 	if ok then
-		task.wait(0.4)
+		task.wait(0.15)
 		local coinsAfter = getPlayerCoins()
 		local nextCost = getRebirthCost()
 		local stateChanged = (coinsAfter ~= nil and coinsAfter < coins)
@@ -1321,7 +1369,7 @@ local function tryRebirth(coins)
 			closeGiveRewardPopup()
 			equipSlotOne()
 			runtime.digCooldownUntil = 0
-			return true, "Rebirthed & reset upgrades"
+			return true, "Rebirthed immediately"
 		end
 
 		return false, "Rebirth not confirmed"
@@ -1398,26 +1446,27 @@ task.spawn(function()
 				runtime.phase = "upgrade"
 				local upgraded, msg = tryUpgradeSmart()
 				setStatus(msg)
-				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.25) or (os.clock() + 0.6)
+				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.2) or (os.clock() + 0.5)
 				runtime.phase = "idle"
 				runtime.busy = false
 			end
 
-			-- Priority 4: Auto Rebirth
+			-- Priority 4: Auto Rebirth (immediate once affordable)
 			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
-				runtime.busy = true
-				runtime.phase = "rebirth"
 				local coins = getPlayerCoins()
-				if coins == nil then
-					setStatus("Cannot read coins")
-					runtime.rebirthCooldownUntil = os.clock() + 2
-				else
+				local needed = getRebirthCost()
+				if coins ~= nil and needed ~= nil and coins >= needed then
+					runtime.busy = true
+					runtime.phase = "rebirth"
 					local rebirthed, msg = tryRebirth(coins)
 					setStatus(msg)
-					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
+					runtime.rebirthCooldownUntil = rebirthed and 0 or (os.clock() + 0.15)
+					runtime.phase = "idle"
+					runtime.busy = false
+				elseif coins == nil then
+					setStatus("Cannot read coins")
+					runtime.rebirthCooldownUntil = os.clock() + 1.0
 				end
-				runtime.phase = "idle"
-				runtime.busy = false
 			end
 
 			if not runtime.busy and not anyToggleEnabled() then
@@ -1433,7 +1482,7 @@ task.spawn(function()
 			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
 		end
 
-		task.wait(0.15)
+		task.wait(0.1)
 	end
 
 	cleanupConnections()
