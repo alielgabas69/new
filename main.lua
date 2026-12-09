@@ -71,6 +71,7 @@ local runtime = {
 	timerReturnCooldownUntil = 0,
 	wasTimeZero = false,
 	ownedCache = {},
+	skippedCache = {},
 	connections = {},
 }
 
@@ -122,7 +123,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.9"
+titleBar.Text = "SAND AUTO HUB v5.2"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -364,7 +365,7 @@ local function syncStatsSafe(force)
 	if not force and now < runtime.statsSyncCooldownUntil then
 		return
 	end
-	runtime.statsSyncCooldownUntil = now + 5
+	runtime.statsSyncCooldownUntil = now + 8
 
 	if not getStatsRemote or not getStatsRemote:IsA("RemoteFunction") then
 		return
@@ -879,7 +880,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades (CheckIfOwned + Checkout with post-purchase verification)
+-- Upgrades: Buy highest affordable item and permanently skip cheaper items in that category
 
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
@@ -998,7 +999,7 @@ for _, item in ipairs(BACKPACK_CATALOG) do
 	end
 end
 table.sort(ALL_UPGRADE_CANDIDATES, function(a, b)
-	return a.price < b.price
+	return a.price > b.price
 end)
 
 local function queryRemoteOwnership(itemName)
@@ -1014,9 +1015,9 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
-local function isItemOwned(itemName)
+local function isItemOwnedOrSkipped(itemName)
 	local key = string.lower(itemName)
-	if runtime.ownedCache[key] == true then
+	if runtime.ownedCache[key] == true or runtime.skippedCache[key] == true then
 		return true
 	end
 
@@ -1029,51 +1030,70 @@ local function isItemOwned(itemName)
 	return false
 end
 
-local function tryUpgradePaced()
+local function markCheaperItemsSkipped(purchasedEntry)
+	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
+		if entry.category == purchasedEntry.category and entry.price < purchasedEntry.price then
+			runtime.skippedCache[string.lower(entry.name)] = true
+		end
+	end
+end
+
+local function tryUpgradeSmart()
 	if not checkoutRemote then
 		return false, "Checkout remote missing"
 	end
 
-	syncStatsSafe(false)
-	local coinsBefore = getPlayerCoins()
+	local coins = getPlayerCoins()
+	if coins == nil then
+		return false, "Cannot read coins"
+	end
 
+	-- Pick the highest-priced unowned & non-skipped item you can afford right now
+	local chosenEntry
 	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
 		if not runtime.active or not runtime.autoUpgrade then
 			return false, "Stopped"
 		end
 
-		if not isItemOwned(entry.name) then
-			setStatus("Upgrading: " .. entry.name)
-			local ok = pcall(function()
-				if checkoutRemote:IsA("RemoteEvent") then
-					checkoutRemote:FireServer(entry.name)
-				elseif checkoutRemote:IsA("RemoteFunction") then
-					checkoutRemote:InvokeServer(entry.name)
-				end
-			end)
-
-			if ok then
-				task.wait(0.15)
-				local confirmed = queryRemoteOwnership(entry.name)
-				local coinsAfter = getPlayerCoins()
-				local coinsSpent = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter < coinsBefore)
-
-				if confirmed == true or coinsSpent then
-					runtime.ownedCache[string.lower(entry.name)] = true
-					if entry.category == "Shovel" then
-						equipSlotOne(entry.name)
-						runtime.digCooldownUntil = 0
-					end
-					syncStatsSafe(true)
-					return true, "Upgraded: " .. entry.name
-				end
+		if entry.price <= coins then
+			if not isItemOwnedOrSkipped(entry.name) then
+				chosenEntry = entry
+				break
 			end
 		end
-
-		task.wait(0.04)
 	end
 
-	return false, "All non-skipped items checked"
+	if not chosenEntry then
+		return false, "No affordable upgrade (" .. tostring(math.floor(coins)) .. ")"
+	end
+
+	setStatus("Upgrading: " .. chosenEntry.name)
+	local ok = pcall(function()
+		if checkoutRemote:IsA("RemoteEvent") then
+			checkoutRemote:FireServer(chosenEntry.name)
+		elseif checkoutRemote:IsA("RemoteFunction") then
+			checkoutRemote:InvokeServer(chosenEntry.name)
+		end
+	end)
+
+	if ok then
+		task.wait(0.1)
+		local confirmed = queryRemoteOwnership(chosenEntry.name)
+		local coinsAfter = getPlayerCoins()
+		local coinsSpent = (coinsAfter ~= nil and coinsAfter < coins)
+
+		if confirmed == true or coinsSpent then
+			runtime.ownedCache[string.lower(chosenEntry.name)] = true
+			markCheaperItemsSkipped(chosenEntry)
+			if chosenEntry.category == "Shovel" then
+				equipSlotOne(chosenEntry.name)
+				runtime.digCooldownUntil = 0
+			end
+			return true, "Upgraded: " .. chosenEntry.name
+		end
+	end
+
+	return false, "Upgrade not confirmed"
 end
 
 -- Auto Rebirth (with post-rebirth verification)
@@ -1110,6 +1130,7 @@ local function tryRebirth(coins)
 
 		if stateChanged then
 			table.clear(runtime.ownedCache)
+			table.clear(runtime.skippedCache)
 			closeGiveRewardPopup()
 			equipSlotOne()
 			runtime.digCooldownUntil = 0
@@ -1189,13 +1210,13 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 3: Auto Upgrade (fast & paced, instant tool equip)
+			-- Priority 3: Auto Upgrade (buys highest affordable item and skips cheaper ones)
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "upgrade"
-				local upgraded, msg = tryUpgradePaced()
+				local upgraded, msg = tryUpgradeSmart()
 				setStatus(msg)
-				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.35) or (os.clock() + 1.0)
+				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.25) or (os.clock() + 0.6)
 				runtime.phase = "idle"
 				runtime.busy = false
 			end
