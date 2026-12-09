@@ -69,6 +69,7 @@ local runtime = {
 	autoUpgrade = false,
 	autoDig = false,
 	autoRebirth = false,
+	backpackFullSignal = false,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
@@ -76,6 +77,8 @@ local runtime = {
 	rebirthCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
 	wasTimeZero = false,
+	savedDigPosition = nil,
+	savedDigCFrame = nil,
 	lastKnownRebirthCost = nil,
 	ownedCache = {},
 	skippedCache = {},
@@ -110,9 +113,24 @@ end
 -- Remotes
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
+local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
+
+local function markBackpackFullFromEvent()
+	if not runtime.active then return end
+	runtime.backpackFullSignal = true
+	if runtime.autoSell then
+		runtime.sellCooldownUntil = 0
+	end
+end
+
+if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
+	trackConnection(backpackFullRemote.OnClientEvent:Connect(function()
+		markBackpackFullFromEvent()
+	end))
+end
 
 -- UI
 local screenGui = Instance.new("ScreenGui")
@@ -135,7 +153,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.9"
+titleBar.Text = "SAND AUTO HUB v6.4"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -438,14 +456,18 @@ local function checkIfRebirthOccurred()
 	end
 end
 
-local function isBackpackFull()
+local function isBackpackPopupVisible()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
 	local fullGui = popups and popups:FindFirstChild("BackpackFull")
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
--- Stabilized movement & Sell
+local function isBackpackFull()
+	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
+end
+
+-- Stabilized movement & SellHut targets
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -512,53 +534,70 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: wait for the game's teleport, then return above the sand
-local function isTimeLeftAtZero()
+-- TimeLeft popup watcher: continuously save dig position BEFORE 0:00, wait ~30s for sand regen, then return
+local function getTimeLeftGui()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
-	local timeLeftGui = popups and popups:FindFirstChild("TimeLeft")
+	return popups and popups:FindFirstChild("TimeLeft")
+end
+
+local function isTimerTextZero(txt)
+	if type(txt) ~= "string" then return false end
+	local cleaned = string.lower(txt):gsub("[%s,]", "")
+	if cleaned == "" then return false end
+
+	local hours, minutes, seconds = cleaned:match("(%d+):(%d+):(%d+)")
+	if hours and minutes and seconds then
+		return tonumber(hours) == 0 and tonumber(minutes) == 0 and tonumber(seconds) == 0
+	end
+
+	local first, second = cleaned:match("(%d+):(%d+)")
+	if first and second then
+		return tonumber(first) == 0 and tonumber(second) == 0
+	end
+
+	local numericText = cleaned:match("^%d+%.?%d*$")
+	if numericText then
+		local num = tonumber(numericText)
+		return num ~= nil and num <= 0
+	end
+
+	return false
+end
+
+local function isTimeLeftAtZero()
+	local timeLeftGui = getTimeLeftGui()
 	if not timeLeftGui then
 		return false
 	end
 
-	local function textIsZero(txt)
-		if type(txt) ~= "string" then return false end
-		local cleaned = string.lower(txt):gsub("[%s,]", "")
-		if cleaned == "" then return false end
-
-		-- Check clock-style timers as complete values. Do not treat "00:30"
-		-- as zero just because the minutes component starts with zero.
-		local hours, minutes, seconds = cleaned:match("(%d+):(%d+):(%d+)")
-		if hours and minutes and seconds then
-			return tonumber(hours) == 0 and tonumber(minutes) == 0 and tonumber(seconds) == 0
-		end
-
-		local first, second = cleaned:match("(%d+):(%d+)")
-		if first and second then
-			return tonumber(first) == 0 and tonumber(second) == 0
-		end
-
-		-- Also support timers displayed as a plain numeric number of seconds.
-		local numericText = cleaned:match("^%d+%.?%d*$")
-		if numericText then
-			local num = tonumber(numericText)
-			return num ~= nil and num <= 0
-		end
-
-		return false
-	end
-
-	if (timeLeftGui:IsA("TextLabel") or timeLeftGui:IsA("TextButton")) and textIsZero(timeLeftGui.Text) then
+	if (timeLeftGui:IsA("TextLabel") or timeLeftGui:IsA("TextButton")) and isTimerTextZero(timeLeftGui.Text) then
 		return true
 	end
 
 	for _, desc in ipairs(timeLeftGui:GetDescendants()) do
-		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and textIsZero(desc.Text) then
+		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and isTimerTextZero(desc.Text) then
 			return true
 		end
 	end
 
 	return false
+end
+
+-- Continuously saves position while not mid-sell or mid-timer-return
+local function updateSavedDigPosition()
+	if runtime.phase == "timer_return" or runtime.phase == "sell" then
+		return
+	end
+	local root = getRootPart()
+	if not root then
+		return
+	end
+	if runtime.savedDigPosition and (root.Position - runtime.savedDigPosition).Magnitude > 60 and runtime.wasTimeZero then
+		return
+	end
+	runtime.savedDigCFrame = root.CFrame
+	runtime.savedDigPosition = root.Position
 end
 
 local function isSandCandidatePart(part)
@@ -632,60 +671,52 @@ local function returnToNearestSandIfTimerExpired()
 	local zeroNow = isTimeLeftAtZero()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
-		-- Save the position while still inside the dig site, before the game teleports us out.
-		local startingRoot = getRootPart()
-		local savedDigPosition = startingRoot and startingRoot.Position
+		local currentRoot = getRootPart()
+		local lockedDigPosition = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 		local startingCharacter = player.Character
 
 		runtime.wasTimeZero = true
 		runtime.busy = true
 		runtime.phase = "timer_return"
-		setStatus("Timer hit 0 - saving position and waiting for game teleport...")
+		setStatus("0:00 hit - waiting for game teleport...")
 
-		if savedDigPosition then
-			-- Wait for the game's automatic exit teleport (or character respawn).
-			local teleportDeadline = os.clock() + 30
-			local gameTeleported = false
-
+		if lockedDigPosition then
+			local teleportDeadline = os.clock() + 12
 			while runtime.active and os.clock() < teleportDeadline do
-				local currentRoot = getRootPart()
+				local checkRoot = getRootPart()
 				if player.Character ~= startingCharacter then
-					gameTeleported = true
 					break
 				end
-				if currentRoot and (currentRoot.Position - savedDigPosition).Magnitude >= 15 then
-					gameTeleported = true
+				if checkRoot and (checkRoot.Position - lockedDigPosition).Magnitude >= 15 then
 					break
 				end
 				task.wait(0.1)
 			end
 
-			if gameTeleported then
-				setStatus("Game teleported you out - waiting for sand to regenerate...")
-			else
-				setStatus("Teleport not detected - checking for regenerated sand...")
-			end
-
-			-- Sand can take time to reappear. Keep checking around the SAVED dig-site position.
-			local sandDeadline = os.clock() + 20
+			local regenStart = os.clock()
+			local sandDeadline = regenStart + 32
 			local aboveSandCf
-			repeat
-				aboveSandCf = findAboveNearestSandBlock(savedDigPosition)
+
+			while runtime.active and os.clock() < sandDeadline do
+				local elapsed = math.floor(os.clock() - regenStart)
+				setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
+				aboveSandCf = findAboveNearestSandBlock(lockedDigPosition)
 				if aboveSandCf then
 					break
 				end
-				task.wait(0.25)
-			until not runtime.active or os.clock() >= sandDeadline
+				task.wait(0.35)
+			end
 
 			if runtime.active and aboveSandCf then
-				setStatus("Sand regenerated - returning to top sand block...")
+				setStatus("Sand regenerated - returning...")
 				moveToCFrameSafe(aboveSandCf, 6.0)
-				setStatus("Returned above sand block")
+				runtime.savedDigPosition = aboveSandCf.Position
+				setStatus("Returned above sand")
 			elseif runtime.active then
-				setStatus("No regenerated sand block found near saved position")
+				setStatus("No sand found near saved spot")
 			end
 		else
-			setStatus("Could not save dig-site position")
+			setStatus("No saved dig position")
 		end
 
 		runtime.timerReturnCooldownUntil = os.clock() + 3.0
@@ -694,6 +725,7 @@ local function returnToNearestSandIfTimerExpired()
 		return true
 	elseif not zeroNow then
 		runtime.wasTimeZero = false
+		updateSavedDigPosition()
 	end
 
 	return false
@@ -710,6 +742,7 @@ local function fireSellRemoteOnce()
 	end)
 end
 
+-- Auto Sell: tries in-place first, then teleports to SellHut & returns if still full
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -721,16 +754,24 @@ local function performAutoSell()
 	end
 
 	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
+	local coinsBefore = getPlayerCoins()
 
+	setStatus("Selling...")
 	fireSellRemoteOnce()
 	task.wait(0.25)
 
-	if not isBackpackFull() then
+	local coinsAfter = getPlayerCoins()
+	local soldInPlace = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore)
+		or not isBackpackPopupVisible()
+
+	if soldInPlace then
+		runtime.backpackFullSignal = false
 		return true, "Sold in place"
 	end
 
 	local hutCf = findNearestSellHut(root.Position)
 	if not hutCf then
+		runtime.backpackFullSignal = false
 		return false, "SellHut not found"
 	end
 
@@ -738,16 +779,17 @@ local function performAutoSell()
 	moveToCFrameSafe(hutCf, 3.5)
 
 	local sellDeadline = os.clock() + 3.0
-	while runtime.active and os.clock() < sellDeadline do
+	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
 		fireSellRemoteOnce()
 		task.wait(0.3)
-		if not isBackpackFull() then
+		if not isBackpackPopupVisible() then
 			break
 		end
 	end
 
 	setStatus("Returning...")
 	moveToCFrameSafe(returnCf, 2.5)
+	runtime.backpackFullSignal = false
 
 	return true, "Sold & returned"
 end
@@ -832,8 +874,10 @@ end
 local function pressKeyOneFast()
 	pcall(function()
 		local vim = game:GetService("VirtualInputManager")
-		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+		if vim and typeof(vim.SendKeyEvent) == "function" then
+			vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
+		end
 	end)
 end
 
@@ -1429,6 +1473,16 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
+-- Background position tracker so your last dig-site position is saved before 0:00
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if not isTimeLeftAtZero() then
+			updateSavedDigPosition()
+		end
+		task.wait(0.2)
+	end
+end)
+
 -- 1. Dedicated priority loop: Auto Dig runs first and keeps digging whenever enabled
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
@@ -1461,6 +1515,7 @@ end)
 -- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
 task.spawn(function()
 	checkIfRebirthOccurred()
+	updateSavedDigPosition()
 
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
@@ -1477,14 +1532,14 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell
+			-- Priority 2: Auto Sell (in place first, SellHut + return fallback if still full)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
 					runtime.phase = "sell"
 					local _, msg = performAutoSell()
 					setStatus(msg)
-					runtime.sellCooldownUntil = os.clock() + 4.5
+					runtime.sellCooldownUntil = os.clock() + 2.5
 					runtime.phase = "idle"
 					runtime.busy = false
 					return
