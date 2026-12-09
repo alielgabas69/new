@@ -122,7 +122,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.7"
+titleBar.Text = "SAND AUTO HUB v5.0"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -559,33 +559,44 @@ local function isTimeLeftAtZero()
 	return false
 end
 
+local function isSandCandidatePart(part, char)
+	if not part or not part:IsA("BasePart") then return false end
+	if char and part:IsDescendantOf(char) then return false end
+	if not part.CanCollide and part.Transparency >= 0.95 then return false end
+
+	local lowerName = string.lower(part.Name)
+	if string.find(lowerName, "sell", 1, true)
+		or string.find(lowerName, "spawn", 1, true)
+		or string.find(lowerName, "wall", 1, true)
+		or string.find(lowerName, "barrier", 1, true)
+		or string.find(lowerName, "shop", 1, true)
+		or string.find(lowerName, "portal", 1, true)
+		or string.find(lowerName, "button", 1, true) then
+		return false
+	end
+
+	if string.find(lowerName, "sand", 1, true)
+		or string.find(lowerName, "dig", 1, true)
+		or string.find(lowerName, "dune", 1, true)
+		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+		return true
+	end
+
+	return false
+end
+
 local function findNearestSandBlock(originPos)
+	local char = player.Character
 	local bestCf
 	local bestDist = math.huge
 
-	local function checkPart(part)
-		if not part or not part:IsA("BasePart") then return end
-		local lowerName = string.lower(part.Name)
-		if string.find(lowerName, "sand", 1, true)
-			or string.find(lowerName, "dig", 1, true)
-			or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-			local cf = part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
-			local dist = (cf.Position - originPos).Magnitude
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if isSandCandidatePart(desc, char) then
+			local topCf = desc.CFrame + Vector3.new(0, desc.Size.Y * 0.5, 0)
+			local dist = (topCf.Position - originPos).Magnitude
 			if dist < bestDist then
 				bestDist = dist
-				bestCf = cf
-			end
-		end
-	end
-
-	for _, child in ipairs(workspace:GetChildren()) do
-		if child:IsA("BasePart") then
-			checkPart(child)
-		elseif child:IsA("Folder") or child:IsA("Model") then
-			for _, sub in ipairs(child:GetChildren()) do
-				if sub:IsA("BasePart") then
-					checkPart(sub)
-				end
+				bestCf = topCf
 			end
 		end
 	end
@@ -602,7 +613,7 @@ local function returnToNearestSandIfTimerExpired()
 		runtime.busy = true
 		runtime.phase = "timer_return"
 		setStatus("TimeLeft hit 0 - waiting teleport...")
-		task.wait(0.6)
+		task.wait(0.85)
 
 		local root = getRootPart()
 		if root then
@@ -1095,13 +1106,25 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
--- 1. Dedicated priority loop: Auto Dig runs first and keeps digging whenever enabled
+-- Independent Loop 1: Auto Dig (runs on its own)
 
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		if runtime.autoDig and not runtime.busy then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil then
+				local ok, dugOrErr = pcall(function()
+					if not getRootPart() then
+						return false, "Waiting for character..."
+					end
+					return performAutoDig()
+				end)
+				if ok then
+					local dug, digErr = dugOrErr, nil
+					if type(dugOrErr) == "boolean" then
+						-- performAutoDig returns (ok, err)
+					end
+				end
 				local root = getRootPart()
 				if root then
 					local dug, digErr = performAutoDig()
@@ -1125,84 +1148,117 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
+-- Independent Loop 2: Auto Sell (runs on its own)
+
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if runtime.autoSell and not runtime.busy then
+			local now = os.clock()
+			if now >= runtime.sellCooldownUntil and getRootPart() and isBackpackFull() then
+				runtime.busy = true
+				runtime.phase = "sell"
+				local ok, msg = pcall(performAutoSell)
+				if ok then
+					setStatus(msg)
+				else
+					setStatus("Error in sell: " .. tostring(msg))
+				end
+				runtime.sellCooldownUntil = os.clock() + 4.5
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+		end
+		task.wait(0.2)
+	end
+end)
+
+-- Independent Loop 3: Auto Upgrade (runs on its own)
+
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if runtime.autoUpgrade and not runtime.busy then
+			local now = os.clock()
+			if now >= runtime.upgradeCooldownUntil and getRootPart() then
+				runtime.busy = true
+				runtime.phase = "upgrade"
+				local ok, upgradedOrErr, msgOrNil = pcall(tryUpgradePaced)
+				if ok then
+					setStatus(msgOrNil)
+					runtime.upgradeCooldownUntil = upgradedOrErr and (os.clock() + 0.35) or (os.clock() + 1.0)
+				else
+					setStatus("Error in upgrade: " .. tostring(upgradedOrErr))
+					runtime.upgradeCooldownUntil = os.clock() + 1.5
+				end
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+		end
+		task.wait(0.15)
+	end
+end)
+
+-- Independent Loop 4: Auto Rebirth (runs on its own)
+
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if runtime.autoRebirth and not runtime.busy then
+			local now = os.clock()
+			if now >= runtime.rebirthCooldownUntil and getRootPart() then
+				runtime.busy = true
+				runtime.phase = "rebirth"
+				local ok, tickErr = pcall(function()
+					local coins = getPlayerCoins()
+					if coins == nil then
+						setStatus("Cannot read coins")
+						runtime.rebirthCooldownUntil = os.clock() + 2
+					else
+						local rebirthed, msg = tryRebirth(coins)
+						setStatus(msg)
+						runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
+					end
+				end)
+				if not ok then
+					setStatus("Error in rebirth: " .. tostring(tickErr))
+					runtime.rebirthCooldownUntil = os.clock() + 2
+				end
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+		end
+		task.wait(0.25)
+	end
+end)
+
+-- Independent Loop 5: TimeLeft zero return + idle/stats housekeeping
 
 task.spawn(function()
 	syncStatsSafe(true)
 
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
-			local now = os.clock()
-			local root = getRootPart()
-			if not root then
+			if not getRootPart() then
 				setStatus("Waiting for character...")
 				return
 			end
 
-			if not runtime.busy and returnToNearestSandIfTimerExpired() then
-				return
+			if not runtime.busy then
+				returnToNearestSandIfTimerExpired()
 			end
 
 			if anyToggleEnabled() then
 				syncStatsSafe(false)
-			end
-
-			-- Priority 2: Auto Sell
-			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
-				if isBackpackFull() then
-					runtime.busy = true
-					runtime.phase = "sell"
-					local _, msg = performAutoSell()
-					setStatus(msg)
-					runtime.sellCooldownUntil = os.clock() + 4.5
-					runtime.phase = "idle"
-					runtime.busy = false
-					return
-				end
-			end
-
-			-- Priority 3: Auto Upgrade (fast & paced, instant tool equip)
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
-				runtime.busy = true
-				runtime.phase = "upgrade"
-				local upgraded, msg = tryUpgradePaced()
-				setStatus(msg)
-				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.35) or (os.clock() + 1.0)
-				runtime.phase = "idle"
-				runtime.busy = false
-			end
-
-			-- Priority 4: Auto Rebirth
-			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
-				runtime.busy = true
-				runtime.phase = "rebirth"
-				local coins = getPlayerCoins()
-				if coins == nil then
-					setStatus("Cannot read coins")
-					runtime.rebirthCooldownUntil = os.clock() + 2
-				else
-					local rebirthed, msg = tryRebirth(coins)
-					setStatus(msg)
-					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
-				end
-				runtime.phase = "idle"
-				runtime.busy = false
-			end
-
-			if not runtime.busy and not anyToggleEnabled() then
+			elseif not runtime.busy then
 				setStatus("Idle")
-			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
-				setStatus("Auto Sell: Ready")
 			end
 		end)
 
 		if not okTick then
 			runtime.busy = false
 			runtime.phase = "idle"
-			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
+			setStatus("Error in timer/sync: " .. tostring(tickErr))
 		end
 
-		task.wait(0.15)
+		task.wait(0.2)
 	end
 
 	cleanupConnections()
