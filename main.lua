@@ -122,7 +122,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v4.5"
+titleBar.Text = "SAND AUTO HUB v4.7"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -536,7 +536,6 @@ local function isTimeLeftAtZero()
 		if type(txt) ~= "string" then return false end
 		local cleaned = string.lower(txt):gsub("[%s,]", "")
 		if cleaned == "" then return false end
-		-- Match 0, 0s, 00:00, 0:00, 0.0, etc.
 		local num = tonumber(cleaned:match("^([%d%.]+)"))
 		if num ~= nil and num <= 0 then
 			return true
@@ -760,51 +759,87 @@ local function performAutoDig()
 	return ok, err
 end
 
--- Equip slot 1 (key 1) + close GiveReward popup
+-- Instant equip helper + Backpack.ChildAdded hook
 
-local function equipSlotOne(itemName)
-	local pressedKey = pcall(function()
+local function pressKeyOneFast()
+	pcall(function()
 		local vim = game:GetService("VirtualInputManager")
 		vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-		task.wait(0.04)
 		vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 	end)
+end
 
-	task.wait(0.15)
+local function equipToolDirect(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function()
+			hum:EquipTool(tool)
+		end)
+	end
+	pressKeyOneFast()
+	return true
+end
 
+local function equipSlotOne(itemName)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local backpack = player:FindFirstChildOfClass("Backpack")
+
 	if hum and backpack then
-		local alreadyEquipped = itemName and char:FindFirstChild(itemName)
-		if not alreadyEquipped then
-			local tool = itemName and backpack:FindFirstChild(itemName)
-			if not tool and itemName then
-				for _, child in ipairs(backpack:GetChildren()) do
-					if child:IsA("Tool") and string.lower(child.Name) == string.lower(itemName) then
-						tool = child
-						break
-					end
+		if itemName and char:FindFirstChild(itemName) then
+			return true
+		end
+
+		local tool = itemName and backpack:FindFirstChild(itemName)
+		if not tool and itemName then
+			local targetLower = string.lower(itemName)
+			for _, child in ipairs(backpack:GetChildren()) do
+				if child:IsA("Tool") and string.lower(child.Name) == targetLower then
+					tool = child
+					break
 				end
 			end
-			if not tool then
-				for _, child in ipairs(backpack:GetChildren()) do
-					if child:IsA("Tool") then
-						tool = child
-						break
-					end
+		end
+		if not tool then
+			for _, child in ipairs(backpack:GetChildren()) do
+				if child:IsA("Tool") then
+					tool = child
+					break
 				end
 			end
-			if tool and tool:IsA("Tool") then
-				pcall(function()
-					hum:EquipTool(tool)
-				end)
-			end
+		end
+		if tool then
+			return equipToolDirect(tool)
 		end
 	end
 
-	return pressedKey
+	pressKeyOneFast()
+	return true
 end
+
+local function hookBackpackInstantEquip(backpack)
+	if not backpack or not backpack:IsA("Backpack") then return end
+	trackConnection(backpack.ChildAdded:Connect(function(child)
+		if not runtime.active then return end
+		if child:IsA("Tool") and (runtime.autoUpgrade or runtime.autoRebirth) then
+			equipToolDirect(child)
+			runtime.digCooldownUntil = 0
+		end
+	end))
+end
+
+local initialBackpack = player:FindFirstChildOfClass("Backpack")
+if initialBackpack then
+	hookBackpackInstantEquip(initialBackpack)
+end
+
+trackConnection(player.ChildAdded:Connect(function(child)
+	if runtime.active and child:IsA("Backpack") then
+		hookBackpackInstantEquip(child)
+	end
+end))
 
 local function closeGiveRewardPopup()
 	local roots = {
@@ -853,6 +888,15 @@ local SKIP_UPGRADE_ITEMS = {
 	["golden nuke"] = true,
 	["grenade"] = true,
 	["firework"] = true,
+	["super storage"] = true,
+	["super storage 2"] = true,
+	["super storage 3"] = true,
+	["superstorage"] = true,
+	["superstorage 2"] = true,
+	["superstorage 3"] = true,
+	["superstorge"] = true,
+	["superstorge 2"] = true,
+	["superstorge 3"] = true,
 }
 
 local TOOL_CATALOG = {
@@ -1000,15 +1044,14 @@ local function tryUpgradePaced()
 			if ok then
 				runtime.ownedCache[string.lower(entry.name)] = true
 				if entry.category == "Shovel" then
-					task.wait(0.12)
 					equipSlotOne(entry.name)
+					runtime.digCooldownUntil = 0
 				end
 				syncStatsSafe(true)
 				return true, "Upgraded: " .. entry.name
 			end
 		end
 
-		-- Light pacing between checks so it stays quick without spamming remotes
 		task.wait(0.04)
 	end
 
@@ -1043,8 +1086,8 @@ local function tryRebirth(coins)
 		table.clear(runtime.ownedCache)
 		task.wait(0.35)
 		closeGiveRewardPopup()
-		task.wait(0.2)
 		equipSlotOne()
+		runtime.digCooldownUntil = 0
 		syncStatsSafe(true)
 		return true, "Rebirthed & equipped 1"
 	end
@@ -1118,7 +1161,7 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 3: Auto Upgrade (fast & paced)
+			-- Priority 3: Auto Upgrade (fast & paced, instant tool equip)
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "upgrade"
