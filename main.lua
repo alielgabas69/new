@@ -123,7 +123,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v5.2"
+titleBar.Text = "SAND AUTO HUB v5.3"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -880,7 +880,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades: Buy highest affordable item and permanently skip cheaper items in that category
+-- Upgrades: Buy highest affordable item and skip cheaper items in that category
 
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
@@ -1048,7 +1048,6 @@ local function tryUpgradeSmart()
 		return false, "Cannot read coins"
 	end
 
-	-- Pick the highest-priced unowned & non-skipped item you can afford right now
 	local chosenEntry
 	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
 		if not runtime.active or not runtime.autoUpgrade then
@@ -1096,7 +1095,7 @@ local function tryUpgradeSmart()
 	return false, "Upgrade not confirmed"
 end
 
--- Auto Rebirth (with post-rebirth verification)
+-- Auto Rebirth (cleanly resets caches without stale GetStats overwrite)
 
 local function tryRebirth(coins)
 	if not rebirthRemote then
@@ -1131,10 +1130,10 @@ local function tryRebirth(coins)
 		if stateChanged then
 			table.clear(runtime.ownedCache)
 			table.clear(runtime.skippedCache)
+			runtime.statsSyncCooldownUntil = os.clock() + 10
 			closeGiveRewardPopup()
 			equipSlotOne()
 			runtime.digCooldownUntil = 0
-			syncStatsSafe(true)
 			return true, "Rebirthed & equipped 1"
 		end
 
@@ -1210,49 +1209,9 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 3: Auto Upgrade (buys highest affordable item and skips cheaper ones)
+			-- Priority 3: Auto Upgrade
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "upgrade"
 				local upgraded, msg = tryUpgradeSmart()
 				setStatus(msg)
-				runtime.upgradeCooldownUntil = upgraded and (os.clock() + 0.25) or (os.clock() + 0.6)
-				runtime.phase = "idle"
-				runtime.busy = false
-			end
-
-			-- Priority 4: Auto Rebirth
-			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
-				runtime.busy = true
-				runtime.phase = "rebirth"
-				local coins = getPlayerCoins()
-				if coins == nil then
-					setStatus("Cannot read coins")
-					runtime.rebirthCooldownUntil = os.clock() + 2
-				else
-					local rebirthed, msg = tryRebirth(coins)
-					setStatus(msg)
-					runtime.rebirthCooldownUntil = rebirthed and (os.clock() + 2) or (os.clock() + 3)
-				end
-				runtime.phase = "idle"
-				runtime.busy = false
-			end
-
-			if not runtime.busy and not anyToggleEnabled() then
-				setStatus("Idle")
-			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
-				setStatus("Auto Sell: Ready")
-			end
-		end)
-
-		if not okTick then
-			runtime.busy = false
-			runtime.phase = "idle"
-			setStatus("Error in " .. tostring(runtime.phase) .. ": " .. tostring(tickErr))
-		end
-
-		task.wait(0.15)
-	end
-
-	cleanupConnections()
-end)
