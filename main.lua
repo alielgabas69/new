@@ -512,7 +512,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: teleport above the topmost sand block when timer hits 0
+-- TimeLeft popup watcher: wait for the game's teleport, then return above the sand
 local function isTimeLeftAtZero()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -550,26 +550,35 @@ end
 
 local function isSandCandidatePart(part)
 	if not part or not part:IsA("BasePart") then return false end
-
-	-- Only accept actual sand: either its name identifies it as sand,
-	-- or Roblox reports its material as Sand. This avoids teleporting
-	-- onto the temporary reset/cover blocks.
 	local lowerName = string.lower(part.Name)
 	return string.find(lowerName, "sand", 1, true) ~= nil
-		or part.Material == Enum.Material.Sand
+		or string.find(lowerName, "dig", 1, true) ~= nil
+		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
 end
 
 local function findAboveNearestSandBlock(originPos)
 	local sandParts = {}
 
-	for _, part in ipairs(workspace:GetDescendants()) do
+	local function collectPart(part)
 		if isSandCandidatePart(part) then
 			table.insert(sandParts, part)
 		end
 	end
 
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child:IsA("BasePart") then
+			collectPart(child)
+		elseif child:IsA("Folder") or child:IsA("Model") then
+			for _, sub in ipairs(child:GetChildren()) do
+				if sub:IsA("BasePart") then
+					collectPart(sub)
+				end
+			end
+		end
+	end
+
 	if #sandParts == 0 then
-		return nil, 0
+		return nil
 	end
 
 	local nearestPart
@@ -585,7 +594,7 @@ local function findAboveNearestSandBlock(originPos)
 	end
 
 	if not nearestPart then
-		return nil, #sandParts
+		return nil
 	end
 
 	local topPart = nearestPart
@@ -602,49 +611,7 @@ local function findAboveNearestSandBlock(originPos)
 		end
 	end
 
-	return CFrame.new(topPart.Position.X, highestTopY, topPart.Position.Z), #sandParts
-end
-
-local function waitForRegeneratedSand(originPos)
-	local startedAt = os.clock()
-	local lastCount = 0
-	local stableSince = nil
-	local latestSandCf = nil
-	local maxWait = 30
-	local minimumWait = 3
-	local requiredStableTime = 2.5
-
-	while runtime.active and os.clock() - startedAt < maxWait do
-		local sandCf, sandCount = findAboveNearestSandBlock(originPos)
-		local now = os.clock()
-
-		if sandCf and sandCount > 0 then
-			latestSandCf = sandCf
-
-			if sandCount ~= lastCount then
-				lastCount = sandCount
-				stableSince = now
-			elseif not stableSince then
-				stableSince = now
-			end
-
-			-- Give the game time to finish regenerating the sand before
-			-- choosing the final target and teleporting.
-			if now - startedAt >= minimumWait
-				and stableSince
-				and now - stableSince >= requiredStableTime then
-				return latestSandCf
-			end
-		else
-			lastCount = 0
-			stableSince = nil
-			latestSandCf = nil
-		end
-
-		task.wait(0.25)
-	end
-
-	return nil
+	return CFrame.new(topPart.Position.X, highestTopY, topPart.Position.Z)
 end
 
 local function returnToNearestSandIfTimerExpired()
@@ -652,24 +619,60 @@ local function returnToNearestSandIfTimerExpired()
 	local zeroNow = isTimeLeftAtZero()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
+		-- Save the position while still inside the dig site, before the game teleports us out.
+		local startingRoot = getRootPart()
+		local savedDigPosition = startingRoot and startingRoot.Position
+		local startingCharacter = player.Character
+
 		runtime.wasTimeZero = true
 		runtime.busy = true
 		runtime.phase = "timer_return"
-		setStatus("Timer ended - waiting for sand regeneration...")
+		setStatus("Timer hit 0 - saving position and waiting for game teleport...")
 
-		local root = getRootPart()
-		if root then
-			-- Remember the dig-site position before the game resets the area.
-			local originPos = root.Position
-			local aboveSandCf = waitForRegeneratedSand(originPos)
+		if savedDigPosition then
+			-- Wait for the game's automatic exit teleport (or character respawn).
+			local teleportDeadline = os.clock() + 20
+			local gameTeleported = false
 
-			if aboveSandCf and runtime.active then
-				setStatus("Sand regenerated - teleporting...")
-				moveToCFrameSafe(aboveSandCf, 6.0)
-				setStatus("Returned above regenerated sand")
-			else
-				setStatus("Sand not regenerated (30s timeout)")
+			while runtime.active and os.clock() < teleportDeadline do
+				local currentRoot = getRootPart()
+				if player.Character ~= startingCharacter then
+					gameTeleported = true
+					break
+				end
+				if currentRoot and (currentRoot.Position - savedDigPosition).Magnitude >= 15 then
+					gameTeleported = true
+					break
+				end
+				task.wait(0.1)
 			end
+
+			if gameTeleported then
+				setStatus("Game teleported you out - waiting for sand to regenerate...")
+			else
+				setStatus("Teleport not detected - checking for regenerated sand...")
+			end
+
+			-- Sand can take time to reappear. Keep checking around the SAVED dig-site position.
+			local sandDeadline = os.clock() + 20
+			local aboveSandCf
+			repeat
+				aboveSandCf = findAboveNearestSandBlock(savedDigPosition)
+				if aboveSandCf then
+					break
+				end
+				task.wait(0.25)
+			until not runtime.active or os.clock() >= sandDeadline
+
+			if runtime.active and aboveSandCf then
+				setStatus("Sand regenerated - returning to top sand block...")
+				moveToCFrameSafe(aboveSandCf, 6.0)
+				setStatus("Returned above sand block")
+			elseif runtime.active then
+				setStatus("No regenerated sand block found near saved position")
+			end
+		else
+			setStatus("Could not save dig-site position")
 		end
 
 		runtime.timerReturnCooldownUntil = os.clock() + 3.0
