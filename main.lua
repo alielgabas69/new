@@ -63,6 +63,7 @@ end
 local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
 
 local CRATE_COST_RUBIES = 1500
+local TARGET_CRATE_NAME = "Tier6Hat"
 
 local runtime = {
 	phase = "initializing",
@@ -146,7 +147,7 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 	end))
 end
 
--- Optional non-intrusive spy to capture exact args if user manually buys/opens a crate
+-- Capture exact BuyCrate / SendOpenCrate arguments if manually triggered
 pcall(function()
 	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
 		local oldNamecall
@@ -162,6 +163,85 @@ pcall(function()
 		end)
 	end
 end)
+
+-- Helpers
+local function parseNumber(raw)
+	if type(raw) == "number" then
+		return raw
+	end
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local lower = string.lower(raw):gsub(",", "")
+	local amount, suffix = lower:match("([%d]+%.?[%d]*)%s*([kmbt])")
+	if not amount then
+		amount = lower:match("([%d]+%.?[%d]*)")
+		suffix = nil
+	end
+	local number = amount and tonumber(amount)
+	if not number then
+		return nil
+	end
+	local multipliers = {k = 1e3, m = 1e6, b = 1e9, t = 1e12}
+	return number * (multipliers[suffix] or 1)
+end
+
+local function readNumericNode(node)
+	if not node then return nil end
+	if node:IsA("TextLabel") or node:IsA("TextButton") then
+		local value = parseNumber(node.Text)
+		if value ~= nil then return value end
+	end
+	for _, descendant in ipairs(node:GetDescendants()) do
+		if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+			local value = parseNumber(descendant.Text)
+			if value ~= nil then return value end
+		end
+	end
+	return nil
+end
+
+local function getGuiRoot(subPathList)
+	local roots = {
+		playerGui:FindFirstChild("Gui"),
+		StarterGui:FindFirstChild("Gui"),
+	}
+	for _, rootGui in ipairs(roots) do
+		local cur = rootGui
+		for _, segment in ipairs(subPathList) do
+			cur = cur and cur:FindFirstChild(segment)
+		end
+		if cur then
+			return cur
+		end
+	end
+	return nil
+end
+
+local function activateGuiControl(node)
+	if not node then return false end
+	local activated = false
+
+	local function triggerButton(btn)
+		pcall(function() btn:Activate() end)
+		if typeof(firesignal) == "function" then
+			pcall(function() firesignal(btn.MouseButton1Click) end)
+			pcall(function() firesignal(btn.MouseButton1Down) end)
+			pcall(function() firesignal(btn.Activated) end)
+		end
+		activated = true
+	end
+
+	if node:IsA("GuiButton") then
+		triggerButton(node)
+	end
+	for _, desc in ipairs(node:GetDescendants()) do
+		if desc:IsA("GuiButton") then
+			triggerButton(desc)
+		end
+	end
+	return activated
+end
 
 -- UI
 local screenGui = Instance.new("ScreenGui")
@@ -184,7 +264,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.8"
+titleBar.Text = "SAND AUTO HUB v6.10"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -340,7 +420,7 @@ createUpgradeSubToggle("Backpack", "Backpack", 106)
 createUpgradeSubToggle("Pets", "Pet", 136)
 createToggle("Auto Dig", 170, "autoDig")
 createToggle("Auto Rebirth", 210, "autoRebirth")
-createToggle("Auto Crate", 250, "autoCrate")
+createToggle("Auto Crate (Tier6)", 250, "autoCrate")
 
 local isMinimized = false
 
@@ -409,7 +489,7 @@ do
 	end))
 end
 
--- Helpers
+-- Character & Currency Helpers
 local function getRootPart()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
@@ -430,64 +510,18 @@ local function zeroCharacterVelocities(char, root)
 	end
 end
 
-local function parseNumber(raw)
-	if type(raw) == "number" then
-		return raw
-	end
-	if type(raw) ~= "string" then
-		return nil
-	end
-	local lower = string.lower(raw):gsub(",", "")
-	local amount, suffix = lower:match("([%d]+%.?[%d]*)%s*([kmbt])")
-	if not amount then
-		amount = lower:match("([%d]+%.?[%d]*)")
-		suffix = nil
-	end
-	local number = amount and tonumber(amount)
-	if not number then
-		return nil
-	end
-	local multipliers = {k = 1e3, m = 1e6, b = 1e9, t = 1e12}
-	return number * (multipliers[suffix] or 1)
-end
-
-local function readNumericNode(node)
-	if not node then return nil end
-	if node:IsA("TextLabel") or node:IsA("TextButton") then
-		local value = parseNumber(node.Text)
-		if value ~= nil then return value end
-	end
-	for _, descendant in ipairs(node:GetDescendants()) do
-		if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-			local value = parseNumber(descendant.Text)
-			if value ~= nil then return value end
-		end
-	end
-	return nil
-end
-
 local function getPlayerRubies()
-	local pGui = playerGui:FindFirstChild("Gui")
-	local sGui = StarterGui:FindFirstChild("Gui")
-
-	local candidates = {
-		pGui and pGui:FindFirstChild("Buttons") and pGui.Buttons:FindFirstChild("Rubies"),
-		sGui and sGui:FindFirstChild("Buttons") and sGui.Buttons:FindFirstChild("Rubies"),
-	}
-
-	for _, node in ipairs(candidates) do
-		local val = readNumericNode(node)
-		if val ~= nil then
-			return val
-		end
+	local val = readNumericNode(getGuiRoot({ "Buttons", "Rubies" }))
+	if val ~= nil then
+		return val
 	end
 
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
 			if stat:IsA("ValueBase") and string.find(string.lower(stat.Name), "ruby", 1, true) then
-				local val = tonumber(stat.Value)
-				if val ~= nil then return val end
+				local num = tonumber(stat.Value)
+				if num ~= nil then return num end
 			end
 		end
 	end
@@ -495,15 +529,20 @@ local function getPlayerRubies()
 	return nil
 end
 
-local function getPlayerCoins()
-	local pGui = playerGui:FindFirstChild("Gui")
-	local sGui = StarterGui:FindFirstChild("Gui")
+local function getTier6HatAmount()
+	local amountNode = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME, "Amount" })
+	if not amountNode then return nil end
+	local val = readNumericNode(amountNode)
+	if val ~= nil then
+		return math.max(0, math.floor(val))
+	end
+	return nil
+end
 
+local function getPlayerCoins()
 	local candidates = {
-		pGui and pGui:FindFirstChild("UpgradeShop") and pGui.UpgradeShop:FindFirstChild("Coins"),
-		pGui and pGui:FindFirstChild("Buttons") and pGui.Buttons:FindFirstChild("Coins"),
-		sGui and sGui:FindFirstChild("UpgradeShop") and sGui.UpgradeShop:FindFirstChild("Coins"),
-		sGui and sGui:FindFirstChild("Buttons") and sGui.Buttons:FindFirstChild("Coins"),
+		getGuiRoot({ "UpgradeShop", "Coins" }),
+		getGuiRoot({ "Buttons", "Coins" }),
 	}
 
 	for _, node in ipairs(candidates) do
@@ -532,14 +571,9 @@ local function getPlayerCoins()
 end
 
 local function getRebirthCost()
-	local pGui = playerGui:FindFirstChild("Gui")
-	local sGui = StarterGui:FindFirstChild("Gui")
-
 	local candidates = {
-		pGui and pGui:FindFirstChild("Rebirth") and pGui.Rebirth:FindFirstChild("Needed") and pGui.Rebirth.Needed:FindFirstChild("Coins"),
-		pGui and pGui:FindFirstChild("Rebirth") and pGui.Rebirth:FindFirstChild("Needed"),
-		sGui and sGui:FindFirstChild("Rebirth") and sGui.Rebirth:FindFirstChild("Needed") and sGui.Rebirth.Needed:FindFirstChild("Coins"),
-		sGui and sGui:FindFirstChild("Rebirth") and sGui.Rebirth:FindFirstChild("Needed"),
+		getGuiRoot({ "Rebirth", "Needed", "Coins" }),
+		getGuiRoot({ "Rebirth", "Needed" }),
 	}
 
 	for _, node in ipairs(candidates) do
@@ -563,9 +597,7 @@ local function checkIfRebirthOccurred()
 end
 
 local function isBackpackPopupVisible()
-	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
-	local popups = gui and gui:FindFirstChild("Popups")
-	local fullGui = popups and popups:FindFirstChild("BackpackFull")
+	local fullGui = getGuiRoot({ "Popups", "BackpackFull" })
 	return fullGui ~= nil and fullGui:IsA("GuiObject") and fullGui.Visible
 end
 
@@ -573,58 +605,110 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Auto Crate: BuyCrate (1500 Rubies) then SendOpenCrate
-local function invokeOrFireRemote(remote, packedArgs)
+-- Crate Buying, Spinner Waiting & Opening
+local function fireCrateRemote(remote, packedArgs)
 	if not remote then return false, "Remote missing" end
-	local args = packedArgs and table.unpack(packedArgs, 1, packedArgs.n) or nil
 	return pcall(function()
-		if remote:IsA("RemoteEvent") then
-			if args ~= nil then
-				remote:FireServer(args)
-			else
-				remote:FireServer()
+		if packedArgs and packedArgs.n and packedArgs.n > 0 then
+			local args = { table.unpack(packedArgs, 1, packedArgs.n) }
+			if remote:IsA("RemoteEvent") then
+				remote:FireServer(table.unpack(args))
+			elseif remote:IsA("RemoteFunction") then
+				remote:InvokeServer(table.unpack(args))
 			end
-		elseif remote:IsA("RemoteFunction") then
-			if args ~= nil then
-				remote:InvokeServer(args)
-			else
-				remote:InvokeServer()
+		else
+			if remote:IsA("RemoteEvent") then
+				remote:FireServer(TARGET_CRATE_NAME)
+			elseif remote:IsA("RemoteFunction") then
+				remote:InvokeServer(TARGET_CRATE_NAME)
 			end
 		end
 	end)
 end
 
+local function isSpinnerActive()
+	local spinner = getGuiRoot({ "Inventory", "CrateSpinner", "Spinner" })
+	if not spinner then return false end
+	if spinner:IsA("GuiObject") and spinner.Visible then
+		return true
+	end
+	local parentFrame = spinner.Parent
+	if parentFrame and parentFrame:IsA("GuiObject") and parentFrame.Visible then
+		return true
+	end
+	return false
+end
+
+local function waitForSpinnerToFinish(timeoutSec)
+	local deadline = os.clock() + (timeoutSec or 6.0)
+	local sawSpin = false
+	while runtime.active and os.clock() < deadline do
+		if isSpinnerActive() then
+			sawSpin = true
+			setStatus("Spinning crate...")
+		elseif sawSpin then
+			task.wait(0.2)
+			return true
+		end
+		task.wait(0.12)
+	end
+	return sawSpin
+end
+
 local function performAutoCrate()
-	if not buyCrateRemote then
-		return false, "BuyCrate remote missing"
-	end
-
+	local ownedCrates = getTier6HatAmount() or 0
 	local rubies = getPlayerRubies()
-	if rubies == nil then
-		return false, "Cannot read Rubies"
-	end
 
-	if rubies < CRATE_COST_RUBIES then
-		return false, "Need " .. tostring(CRATE_COST_RUBIES) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
-	end
+	-- Step 1: Buy more crates via Inventory.Crates.BuyCrates / BuyCrate when needed (1500 Rubies)
+	if ownedCrates <= 0 then
+		if rubies == nil then
+			return false, "Cannot read Rubies"
+		end
+		if rubies < CRATE_COST_RUBIES then
+			return false, "Need " .. tostring(CRATE_COST_RUBIES) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+		end
 
-	setStatus("Buying crate (1500 Rubies)...")
-	local buyOk, buyErr = invokeOrFireRemote(buyCrateRemote, runtime.capturedBuyArgs)
-	if not buyOk then
-		return false, "BuyCrate failed: " .. tostring(buyErr)
-	end
+		setStatus("Buying crate (1500 Rubies)...")
+		local fired = false
+		local buyCratesBtn = getGuiRoot({ "Inventory", "Crates", "BuyCrates" })
+		if buyCratesBtn then
+			fired = activateGuiControl(buyCratesBtn)
+		end
+		if not fired and buyCrateRemote then
+			local ok = fireCrateRemote(buyCrateRemote, runtime.capturedBuyArgs)
+			fired = ok == true
+		end
+		if not fired then
+			local tier6Btn = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME })
+			fired = activateGuiControl(tier6Btn)
+		end
+		if not fired then
+			return false, "BuyCrates failed"
+		end
 
-	task.wait(0.25)
-
-	if sendOpenCrateRemote then
-		setStatus("Opening crate...")
-		local openOk, openErr = invokeOrFireRemote(sendOpenCrateRemote, runtime.capturedOpenArgs)
-		if not openOk then
-			return false, "OpenCrate failed: " .. tostring(openErr)
+		local waitBuyDeadline = os.clock() + 1.5
+		while runtime.active and os.clock() < waitBuyDeadline do
+			local curAmount = getTier6HatAmount()
+			if curAmount and curAmount > 0 then
+				ownedCrates = curAmount
+				break
+			end
+			task.wait(0.1)
 		end
 	end
 
-	return true, "Bought & opened crate"
+	-- Step 2: Open crate via SendOpenCrate and wait for Spinner
+	if sendOpenCrateRemote then
+		setStatus("Opening crate...")
+		local ok, err = fireCrateRemote(sendOpenCrateRemote, runtime.capturedOpenArgs)
+		if not ok then
+			return false, "SendOpenCrate failed: " .. tostring(err)
+		end
+		waitForSpinnerToFinish(5.0)
+		return true, "Bought & opened crate"
+	end
+
+	return false, "SendOpenCrate missing"
 end
 
 -- Stabilized teleport above target (used for Auto Sell only)
@@ -788,9 +872,7 @@ end
 
 -- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
 local function getTimeLeftGui()
-	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
-	local popups = gui and gui:FindFirstChild("Popups")
-	return popups and popups:FindFirstChild("TimeLeft")
+	return getGuiRoot({ "Popups", "TimeLeft" })
 end
 
 local function isTimerTextZero(txt)
@@ -1214,39 +1296,14 @@ trackConnection(player.ChildAdded:Connect(function(child)
 end))
 
 local function closeGiveRewardPopup()
-	local roots = {
-		playerGui:FindFirstChild("Gui"),
-		StarterGui:FindFirstChild("Gui"),
-	}
-
-	for _, guiRoot in ipairs(roots) do
-		local popups = guiRoot and guiRoot:FindFirstChild("Popups")
-		local giveReward = popups and popups:FindFirstChild("GiveReward")
-		if giveReward then
-			local closeControl = giveReward:FindFirstChild("Close", true)
-			if closeControl then
-				if closeControl:IsA("GuiButton") then
-					pcall(function() closeControl:Activate() end)
-					if typeof(firesignal) == "function" then
-						pcall(function() firesignal(closeControl.MouseButton1Click) end)
-						pcall(function() firesignal(closeControl.Activated) end)
-					end
-				else
-					for _, desc in ipairs(closeControl:GetDescendants()) do
-						if desc:IsA("GuiButton") then
-							pcall(function() desc:Activate() end)
-							if typeof(firesignal) == "function" then
-								pcall(function() firesignal(desc.MouseButton1Click) end)
-								pcall(function() firesignal(desc.Activated) end)
-							end
-						end
-					end
-				end
-			end
-
-			if giveReward:IsA("GuiObject") then
-				giveReward.Visible = false
-			end
+	local giveReward = getGuiRoot({ "Popups", "GiveReward" })
+	if giveReward then
+		local closeControl = giveReward:FindFirstChild("Close", true)
+		if closeControl then
+			activateGuiControl(closeControl)
+		end
+		if giveReward:IsA("GuiObject") then
+			giveReward.Visible = false
 		end
 	end
 end
@@ -1497,9 +1554,7 @@ local function collectPetEntries()
 		end
 	end
 
-	local selectUpgradeCat = StarterGui:FindFirstChild("Gui")
-		and StarterGui.Gui:FindFirstChild("SelectUpgradeCategory")
-	local petCatUi = selectUpgradeCat and selectUpgradeCat:FindFirstChild("Pet")
+	local petCatUi = getGuiRoot({ "SelectUpgradeCategory", "Pet" })
 	if petCatUi then
 		for _, desc in ipairs(petCatUi:GetDescendants()) do
 			if desc:IsA("GuiObject") then
@@ -1845,15 +1900,16 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 5: Auto Crate (BuyCrate 1500 Rubies -> SendOpenCrate)
+			-- Priority 5: Auto Crate (BuyCrates / BuyCrate 1500 Rubies -> SendOpenCrate -> wait Spinner)
 			if runtime.autoCrate and not runtime.busy and now >= runtime.crateCooldownUntil then
+				local ownedCrates = getTier6HatAmount() or 0
 				local rubies = getPlayerRubies()
-				if rubies ~= nil and rubies >= CRATE_COST_RUBIES then
+				if ownedCrates > 0 or (rubies ~= nil and rubies >= CRATE_COST_RUBIES) then
 					runtime.busy = true
 					runtime.phase = "crate"
-					local bought, msg = performAutoCrate()
+					local okCrate, msg = performAutoCrate()
 					setStatus(msg)
-					runtime.crateCooldownUntil = bought and (os.clock() + 0.4) or (os.clock() + 1.0)
+					runtime.crateCooldownUntil = okCrate and (os.clock() + 0.35) or (os.clock() + 1.0)
 					runtime.phase = "idle"
 					runtime.busy = false
 				elseif rubies == nil then
