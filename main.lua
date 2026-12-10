@@ -68,6 +68,11 @@ local runtime = {
 	tag = sessionTag,
 	autoSell = false,
 	autoUpgrade = false,
+	upgradeCategories = {
+		Shovel = true,
+		Backpack = true,
+		Pet = true,
+	},
 	autoDig = false,
 	autoRebirth = false,
 	backpackFullSignal = false,
@@ -142,7 +147,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(255, 256)
+mainFrame.Size = UDim2.fromOffset(265, 314)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -154,7 +159,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.5"
+titleBar.Text = "SAND AUTO HUB v6.6"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -220,7 +225,7 @@ end
 
 local function createToggle(labelText, yPos, stateKey)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -20, 0, 36)
+	btn.Size = UDim2.new(1, -20, 0, 34)
 	btn.Position = UDim2.fromOffset(10, yPos)
 	btn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
 	btn.Text = labelText .. ": OFF"
@@ -262,10 +267,54 @@ local function createToggle(labelText, yPos, stateKey)
 	end))
 end
 
+local function createUpgradeSubToggle(labelText, categoryKey, xScale, widthOffset, yPos)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(xScale, widthOffset, 0, 26)
+	btn.Position = UDim2.new(xScale == 1 and 0 or (xScale == 0.5 and (categoryKey == "Backpack" and 0.5 or 0) or 0), 10, 0, yPos)
+	if categoryKey == "Backpack" then
+		btn.Position = UDim2.new(0.5, 3, 0, yPos)
+		btn.Size = UDim2.new(0.5, -13, 0, 26)
+	elseif categoryKey == "Shovel" then
+		btn.Position = UDim2.new(0, 10, 0, yPos)
+		btn.Size = UDim2.new(0.5, -13, 0, 26)
+	else
+		btn.Position = UDim2.new(0, 10, 0, yPos)
+		btn.Size = UDim2.new(1, -20, 0, 26)
+	end
+
+	local initialOn = runtime.upgradeCategories[categoryKey] == true
+	btn.BackgroundColor3 = initialOn and Color3.fromRGB(45, 95, 145) or Color3.fromRGB(34, 39, 50)
+	btn.Text = labelText .. (initialOn and ": ON" or ": OFF")
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.Active = true
+	btn.ZIndex = 6
+	btn.Parent = bodyFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local lastPress = 0
+	trackConnection(btn.Activated:Connect(function()
+		local now = os.clock()
+		if now - lastPress < 0.15 then return end
+		lastPress = now
+
+		local nextVal = not (runtime.upgradeCategories[categoryKey] == true)
+		runtime.upgradeCategories[categoryKey] = nextVal
+		runtime.upgradeCooldownUntil = 0
+
+		btn.Text = labelText .. (nextVal and ": ON" or ": OFF")
+		btn.BackgroundColor3 = nextVal and Color3.fromRGB(45, 95, 145) or Color3.fromRGB(34, 39, 50)
+	end))
+end
+
 createToggle("Auto Sell", 28, "autoSell")
-createToggle("Auto Upgrade", 70, "autoUpgrade")
-createToggle("Auto Dig", 112, "autoDig")
-createToggle("Auto Rebirth", 154, "autoRebirth")
+createToggle("Auto Upgrade", 68, "autoUpgrade")
+createUpgradeSubToggle("Shovel", "Shovel", 0.5, -13, 106)
+createUpgradeSubToggle("Backpack", "Backpack", 0.5, -13, 106)
+createUpgradeSubToggle("Pets", "Pet", 1, -20, 136)
+createToggle("Auto Dig", 170, "autoDig")
+createToggle("Auto Rebirth", 210, "autoRebirth")
 
 local isMinimized = false
 
@@ -273,8 +322,8 @@ trackConnection(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
-		and UDim2.fromOffset(255, 34)
-		or UDim2.fromOffset(255, 256)
+		and UDim2.fromOffset(265, 34)
+		or UDim2.fromOffset(265, 314)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
@@ -684,7 +733,6 @@ local function collectAllSandParts()
 	return sandParts
 end
 
--- Finds the nearest sand block from originPos (current shop/lobby position) and returns topmost CFrame in that column
 local function findAboveNearestSandBlock(originPos)
 	local sandParts = collectAllSandParts()
 	if #sandParts == 0 then
@@ -736,7 +784,6 @@ local function returnToNearestSandIfTimerExpired()
 		runtime.phase = "timer_return"
 		setStatus("0:00 hit - waiting shop teleport...")
 
-		-- Wait briefly for the game to teleport you out of the dig site to the shop area
 		local teleportDeadline = os.clock() + 12
 		while runtime.active and os.clock() < teleportDeadline do
 			local checkRoot = getRootPart()
@@ -749,7 +796,6 @@ local function returnToNearestSandIfTimerExpired()
 			task.wait(0.1)
 		end
 
-		-- Wait ~30s (32s max) for sand blocks to regenerate, locating nearest sand from current position
 		local regenStart = os.clock()
 		local sandDeadline = regenStart + 32
 		local aboveSandCf
@@ -1053,7 +1099,7 @@ local function closeGiveRewardPopup()
 	end
 end
 
--- Upgrades: Shovel + Backpack + Pet (buy highest affordable item and skip cheaper/skipped ones)
+-- Upgrades: Shovel + Backpack + Pet (filtered by enabled category toggles)
 local SKIP_UPGRADE_ITEMS = {
 	["dynamite"] = true,
 	["c4"] = true,
@@ -1422,9 +1468,19 @@ local function isItemOwnedOrSkipped(entry)
 	return false
 end
 
+local function anyUpgradeCategoryEnabled()
+	return runtime.upgradeCategories.Shovel == true
+		or runtime.upgradeCategories.Backpack == true
+		or runtime.upgradeCategories.Pet == true
+end
+
 local function tryUpgradeSmart()
 	if not checkoutRemote then
 		return false, "Checkout remote missing"
+	end
+
+	if not anyUpgradeCategoryEnabled() then
+		return false, "Select Shovel, Backpack, or Pets"
 	end
 
 	checkIfRebirthOccurred()
@@ -1444,7 +1500,7 @@ local function tryUpgradeSmart()
 			return false, "Stopped"
 		end
 
-		if entry.price <= coins then
+		if runtime.upgradeCategories[entry.category] == true and entry.price <= coins then
 			if not isItemOwnedOrSkipped(entry) then
 				chosenEntry = entry
 				break
