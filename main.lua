@@ -517,7 +517,7 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Stabilized teleport above target (used for Auto Sell / fallback)
+-- Stabilized teleport above target (used for Auto Sell only)
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -548,13 +548,21 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
--- Walk-only movement to nearest sand block in current area (no teleport)
-local function walkOnlyToSand(aboveSandCf)
+-- Walk-only movement strictly toward target inside current area (never teleports)
+local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	local char = player.Character
 	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not aboveSandCf then
 		return false
+	end
+
+	if areaAnchorPos then
+		local targetHorizFromArea = Vector2.new(aboveSandCf.Position.X - areaAnchorPos.X, aboveSandCf.Position.Z - areaAnchorPos.Z).Magnitude
+		local targetVertFromArea = math.abs(aboveSandCf.Position.Y - areaAnchorPos.Y)
+		if targetHorizFromArea > 35 or targetVertFromArea > 15 then
+			return false
+		end
 	end
 
 	hum.PlatformStand = false
@@ -564,7 +572,7 @@ local function walkOnlyToSand(aboveSandCf)
 	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 
-	if horizDist <= 6.0 then
+	if horizDist <= 5.5 then
 		return true
 	end
 
@@ -584,12 +592,23 @@ local function walkOnlyToSand(aboveSandCf)
 		if #waypoints > 1 then
 			for i = 2, #waypoints do
 				if not runtime.active then break end
+				local curRoot = getRootPart()
+				local curHum = char:FindFirstChildOfClass("Humanoid")
+				if not curRoot or not curHum then break end
+
 				local wp = waypoints[i]
-				if wp.Action == Enum.PathWaypointAction.Jump then
-					hum.Jump = true
+				if areaAnchorPos then
+					local wpHoriz = Vector2.new(wp.Position.X - areaAnchorPos.X, wp.Position.Z - areaAnchorPos.Z).Magnitude
+					if wpHoriz > 42 then
+						break
+					end
 				end
-				hum:MoveTo(wp.Position)
-				local reached = hum.MoveToFinished:Wait()
+
+				if wp.Action == Enum.PathWaypointAction.Jump then
+					curHum.Jump = true
+				end
+				curHum:MoveTo(wp.Position)
+				local reached = curHum.MoveToFinished:Wait()
 				if not reached then
 					break
 				end
@@ -597,14 +616,14 @@ local function walkOnlyToSand(aboveSandCf)
 		end
 	end
 
-	local walkDeadline = os.clock() + 8.0
+	local walkDeadline = os.clock() + 10.0
 	while runtime.active and os.clock() < walkDeadline do
 		local curRoot = getRootPart()
 		local curHum = char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 
 		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if remaining <= 6.0 then
+		if remaining <= 5.5 then
 			return true
 		end
 
@@ -613,7 +632,7 @@ local function walkOnlyToSand(aboveSandCf)
 	end
 
 	local finalRoot = getRootPart()
-	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.5 then
+	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.0 then
 		return true
 	end
 
@@ -657,7 +676,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in current area
+-- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
 local function getTimeLeftGui()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -708,14 +727,11 @@ local function isTimeLeftAtZero()
 end
 
 local function updateSavedDigPosition()
-	if runtime.phase == "timer_return" or runtime.phase == "sell" then
+	if runtime.phase == "timer_return" or runtime.phase == "sell" or runtime.wasTimeZero then
 		return
 	end
 	local root = getRootPart()
 	if not root then
-		return
-	end
-	if runtime.savedDigPosition and (root.Position - runtime.savedDigPosition).Magnitude > 60 and runtime.wasTimeZero then
 		return
 	end
 	runtime.savedDigCFrame = root.CFrame
@@ -803,7 +819,7 @@ local function returnToNearestSandIfTimerExpired()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
 		local currentRoot = getRootPart()
-		local preZeroPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
+		local areaAnchorPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 		local startingCharacter = player.Character
 
 		runtime.wasTimeZero = true
@@ -817,7 +833,7 @@ local function returnToNearestSandIfTimerExpired()
 			if player.Character ~= startingCharacter then
 				break
 			end
-			if preZeroPos and checkRoot and (checkRoot.Position - preZeroPos).Magnitude >= 15 then
+			if areaAnchorPos and checkRoot and (checkRoot.Position - areaAnchorPos).Magnitude >= 15 then
 				break
 			end
 			task.wait(0.1)
@@ -831,13 +847,8 @@ local function returnToNearestSandIfTimerExpired()
 			local elapsed = math.floor(os.clock() - regenStart)
 			setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
 
-			local nowRoot = getRootPart()
-			local anchorPos = (nowRoot and nowRoot.Position) or preZeroPos
-			if anchorPos then
-				aboveSandCf = findAboveNearestSandBlock(anchorPos)
-				if not aboveSandCf and preZeroPos and anchorPos ~= preZeroPos then
-					aboveSandCf = findAboveNearestSandBlock(preZeroPos)
-				end
+			if areaAnchorPos then
+				aboveSandCf = findAboveNearestSandBlock(areaAnchorPos)
 			end
 
 			if aboveSandCf then
@@ -847,15 +858,15 @@ local function returnToNearestSandIfTimerExpired()
 		end
 
 		if runtime.active and aboveSandCf then
-			local walked = walkOnlyToSand(aboveSandCf)
+			local walked = walkOnlyToSand(aboveSandCf, areaAnchorPos)
 			if walked then
 				runtime.savedDigPosition = aboveSandCf.Position
 				setStatus("Walked to nearest sand in area")
 			else
-				setStatus("Could not walk to sand in area")
+				setStatus("Could not reach sand in area by walking")
 			end
 		elseif runtime.active then
-			setStatus("No sand block found in area")
+			setStatus("No sand block found in your area")
 		end
 
 		runtime.timerReturnCooldownUntil = os.clock() + 3.0
@@ -1625,7 +1636,7 @@ end
 -- Background position tracker so your last dig-site position is saved before 0:00
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if not isTimeLeftAtZero() then
+		if not isTimeLeftAtZero() and not runtime.wasTimeZero and runtime.phase ~= "timer_return" then
 			updateSavedDigPosition()
 		end
 		task.wait(0.2)
