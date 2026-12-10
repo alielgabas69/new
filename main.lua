@@ -62,7 +62,7 @@ end
 
 local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
 
-local CRATE_COST_RUBIES = 1500
+local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
 
 local runtime = {
@@ -78,7 +78,8 @@ local runtime = {
 	},
 	autoDig = false,
 	autoRebirth = false,
-	autoCrate = false,
+	autoBuyCrate = false,
+	autoOpenCrate = false,
 	capturedBuyArgs = nil,
 	capturedOpenArgs = nil,
 	backpackFullSignal = false,
@@ -87,7 +88,8 @@ local runtime = {
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
 	rebirthCooldownUntil = 0,
-	crateCooldownUntil = 0,
+	buyCrateCooldownUntil = 0,
+	openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
 	wasTimeZero = false,
 	savedDigPosition = nil,
@@ -252,7 +254,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(265, 354)
+mainFrame.Size = UDim2.fromOffset(265, 392)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -264,7 +266,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.11"
+titleBar.Text = "SAND AUTO HUB v6.12"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -325,7 +327,12 @@ local function setStatus(value)
 end
 
 local function anyToggleEnabled()
-	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig or runtime.autoRebirth or runtime.autoCrate
+	return runtime.autoSell
+		or runtime.autoUpgrade
+		or runtime.autoDig
+		or runtime.autoRebirth
+		or runtime.autoBuyCrate
+		or runtime.autoOpenCrate
 end
 
 local function createToggle(labelText, yPos, stateKey)
@@ -360,8 +367,10 @@ local function createToggle(labelText, yPos, stateKey)
 			runtime.digCooldownUntil = 0
 		elseif stateKey == "autoRebirth" then
 			runtime.rebirthCooldownUntil = 0
-		elseif stateKey == "autoCrate" then
-			runtime.crateCooldownUntil = 0
+		elseif stateKey == "autoBuyCrate" then
+			runtime.buyCrateCooldownUntil = 0
+		elseif stateKey == "autoOpenCrate" then
+			runtime.openCrateCooldownUntil = 0
 		end
 
 		local enabled = runtime[stateKey]
@@ -420,7 +429,8 @@ createUpgradeSubToggle("Backpack", "Backpack", 106)
 createUpgradeSubToggle("Pets", "Pet", 136)
 createToggle("Auto Dig", 170, "autoDig")
 createToggle("Auto Rebirth", 210, "autoRebirth")
-createToggle("Auto Crate (Tier6)", 250, "autoCrate")
+createToggle("Auto Buy Crate", 250, "autoBuyCrate")
+createToggle("Auto Open Crate", 290, "autoOpenCrate")
 
 local isMinimized = false
 
@@ -429,7 +439,7 @@ trackConnection(minBtn.MouseButton1Click:Connect(function()
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
 		and UDim2.fromOffset(265, 34)
-		or UDim2.fromOffset(265, 354)
+		or UDim2.fromOffset(265, 392)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
@@ -439,7 +449,8 @@ trackConnection(closeBtn.MouseButton1Click:Connect(function()
 	runtime.autoUpgrade = false
 	runtime.autoDig = false
 	runtime.autoRebirth = false
-	runtime.autoCrate = false
+	runtime.autoBuyCrate = false
+	runtime.autoOpenCrate = false
 	cleanupConnections()
 
 	local char = player.Character
@@ -529,6 +540,15 @@ local function getPlayerRubies()
 	return nil
 end
 
+local function getCrateRubyPrice()
+	local priceNode = getGuiRoot({ "PromptPurchase", "RubyPrice" })
+	local val = readNumericNode(priceNode)
+	if val ~= nil and val > 0 then
+		return val
+	end
+	return DEFAULT_CRATE_COST_RUBIES
+end
+
 local function getTier6HatAmount()
 	local amountNode = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME, "Amount" })
 	if not amountNode then return nil end
@@ -605,7 +625,101 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Crate Buying, PromptPurchase / ChooseOpen Confirmations & Spinner Waiting
+-- Separate Auto Buy Crate logic (using exact PlayerGui.Gui paths)
+local function confirmPromptPurchaseIfVisible()
+	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
+	if promptYes then
+		activateGuiControl(promptYes)
+		return true
+	end
+	return false
+end
+
+local function performAutoBuyCrate()
+	local rubies = getPlayerRubies()
+	if rubies == nil then
+		return false, "Cannot read Rubies"
+	end
+
+	local requiredRubies = getCrateRubyPrice()
+	if rubies < requiredRubies then
+		return false, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+	end
+
+	local amountBefore = getTier6HatAmount()
+	setStatus("Navigating crate buy menu...")
+
+	activateGuiControl(getGuiRoot({ "Buttons", "Skins" }))
+	task.wait(0.08)
+
+	activateGuiControl(getGuiRoot({ "Inventory", "Buttons", "Crates" }))
+	task.wait(0.08)
+
+	activateGuiControl(getGuiRoot({ "Inventory", "Crates", "BuyCrates" }))
+	task.wait(0.08)
+
+	activateGuiControl(getGuiRoot({ "Crates", "Buttons", "HatCrates" }))
+	task.wait(0.08)
+
+	activateGuiControl(getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME }))
+	task.wait(0.08)
+
+	local checkoutBtn = getGuiRoot({ "Crates", "CheckoutFrame", "Checkout" })
+	local clickedCheckout = activateGuiControl(checkoutBtn)
+	if not clickedCheckout and not buyCrateRemote then
+		return false, "Checkout button not found"
+	end
+
+	if clickedCheckout then
+		task.wait(0.12)
+		requiredRubies = getCrateRubyPrice()
+		rubies = getPlayerRubies()
+		if rubies ~= nil and rubies < requiredRubies then
+			return false, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies"
+		end
+
+		local confirmed = confirmPromptPurchaseIfVisible()
+		if not confirmed then
+			local waitPromptDeadline = os.clock() + 0.8
+			while runtime.active and os.clock() < waitPromptDeadline do
+				if confirmPromptPurchaseIfVisible() then
+					confirmed = true
+					break
+				end
+				task.wait(0.08)
+			end
+		end
+	elseif buyCrateRemote then
+		pcall(function()
+			if runtime.capturedBuyArgs and runtime.capturedBuyArgs.n and runtime.capturedBuyArgs.n > 0 then
+				local args = { table.unpack(runtime.capturedBuyArgs, 1, runtime.capturedBuyArgs.n) }
+				if buyCrateRemote:IsA("RemoteEvent") then
+					buyCrateRemote:FireServer(table.unpack(args))
+				elseif buyCrateRemote:IsA("RemoteFunction") then
+					buyCrateRemote:InvokeServer(table.unpack(args))
+				end
+			elseif buyCrateRemote:IsA("RemoteEvent") then
+				buyCrateRemote:FireServer(TARGET_CRATE_NAME)
+			elseif buyCrateRemote:IsA("RemoteFunction") then
+				buyCrateRemote:InvokeServer(TARGET_CRATE_NAME)
+			end
+		end)
+	end
+
+	local waitAmountDeadline = os.clock() + 1.2
+	while runtime.active and os.clock() < waitAmountDeadline do
+		confirmPromptPurchaseIfVisible()
+		local amountAfter = getTier6HatAmount()
+		if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
+			return true, "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+		end
+		task.wait(0.1)
+	end
+
+	return true, "Buy crate step complete"
+end
+
+-- Separate Auto Open Crate logic (kept intact from working flow)
 local function fireCrateRemote(remote, packedArgs)
 	if not remote then return false, "Remote missing" end
 	return pcall(function()
@@ -624,15 +738,6 @@ local function fireCrateRemote(remote, packedArgs)
 			end
 		end
 	end)
-end
-
-local function confirmPromptPurchaseIfVisible()
-	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
-	if promptYes then
-		activateGuiControl(promptYes)
-		return true
-	end
-	return false
 end
 
 local function confirmChooseOpenIfVisible()
@@ -674,60 +779,12 @@ local function waitForSpinnerToFinish(timeoutSec)
 	return sawSpin
 end
 
-local function performAutoCrate()
-	local ownedCrates = getTier6HatAmount() or 0
-	local rubies = getPlayerRubies()
-
-	-- Step 1: Buy crate via Checkout + PromptPurchase.Yes / BuyCrates / BuyCrate when needed (1500 Rubies)
-	if ownedCrates <= 0 then
-		if rubies == nil then
-			return false, "Cannot read Rubies"
-		end
-		if rubies < CRATE_COST_RUBIES then
-			return false, "Need " .. tostring(CRATE_COST_RUBIES) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
-		end
-
-		setStatus("Buying crate (1500 Rubies)...")
-		local fired = false
-
-		local checkoutBtn = getGuiRoot({ "Crates", "CheckoutFrame", "Checkout" })
-		if checkoutBtn then
-			fired = activateGuiControl(checkoutBtn)
-			task.wait(0.12)
-			confirmPromptPurchaseIfVisible()
-		end
-
-		if not fired then
-			local buyCratesBtn = getGuiRoot({ "Inventory", "Crates", "BuyCrates" })
-			if buyCratesBtn then
-				fired = activateGuiControl(buyCratesBtn)
-				task.wait(0.12)
-				confirmPromptPurchaseIfVisible()
-			end
-		end
-
-		if not fired and buyCrateRemote then
-			local ok = fireCrateRemote(buyCrateRemote, runtime.capturedBuyArgs)
-			fired = ok == true
-		end
-
-		if not fired then
-			return false, "Checkout / BuyCrate failed"
-		end
-
-		local waitBuyDeadline = os.clock() + 1.5
-		while runtime.active and os.clock() < waitBuyDeadline do
-			confirmPromptPurchaseIfVisible()
-			local curAmount = getTier6HatAmount()
-			if curAmount and curAmount > 0 then
-				ownedCrates = curAmount
-				break
-			end
-			task.wait(0.1)
-		end
+local function performAutoOpenCrate()
+	local ownedCrates = getTier6HatAmount()
+	if ownedCrates ~= nil and ownedCrates <= 0 then
+		return false, "No Tier6Hat crates to open"
 	end
 
-	-- Step 2: Open crate via ChooseOpen.Yes / SendOpenCrate and wait for Spinner
 	setStatus("Opening crate...")
 	local opened = confirmChooseOpenIfVisible()
 	if sendOpenCrateRemote then
@@ -742,7 +799,7 @@ local function performAutoCrate()
 		task.wait(0.12)
 		confirmChooseOpenIfVisible()
 		waitForSpinnerToFinish(5.0)
-		return true, "Bought & opened crate"
+		return true, "Opened crate"
 	end
 
 	return false, "Open crate failed"
@@ -1874,7 +1931,7 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Crate
+-- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Buy Crate -> Auto Open Crate
 task.spawn(function()
 	checkIfRebirthOccurred()
 	updateSavedDigPosition()
@@ -1937,22 +1994,26 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 5: Auto Crate (Checkout + PromptPurchase.Yes -> ChooseOpen.Yes / SendOpenCrate -> Spinner)
-			if runtime.autoCrate and not runtime.busy and now >= runtime.crateCooldownUntil then
-				local ownedCrates = getTier6HatAmount() or 0
-				local rubies = getPlayerRubies()
-				if ownedCrates > 0 or (rubies ~= nil and rubies >= CRATE_COST_RUBIES) then
-					runtime.busy = true
-					runtime.phase = "crate"
-					local okCrate, msg = performAutoCrate()
-					setStatus(msg)
-					runtime.crateCooldownUntil = okCrate and (os.clock() + 0.35) or (os.clock() + 1.0)
-					runtime.phase = "idle"
-					runtime.busy = false
-				elseif rubies == nil then
-					setStatus("Cannot read Rubies")
-					runtime.crateCooldownUntil = os.clock() + 1.0
-				end
+			-- Priority 5: Separate Auto Buy Crate
+			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
+				runtime.busy = true
+				runtime.phase = "buy_crate"
+				local okBuy, msg = performAutoBuyCrate()
+				setStatus(msg)
+				runtime.buyCrateCooldownUntil = okBuy and (os.clock() + 0.35) or (os.clock() + 1.0)
+				runtime.phase = "idle"
+				runtime.busy = false
+			end
+
+			-- Priority 6: Separate Auto Open Crate
+			if runtime.autoOpenCrate and not runtime.busy and now >= runtime.openCrateCooldownUntil then
+				runtime.busy = true
+				runtime.phase = "open_crate"
+				local okOpen, msg = performAutoOpenCrate()
+				setStatus(msg)
+				runtime.openCrateCooldownUntil = okOpen and (os.clock() + 0.35) or (os.clock() + 1.0)
+				runtime.phase = "idle"
+				runtime.busy = false
 			end
 
 			if not runtime.busy and not anyToggleEnabled() then
