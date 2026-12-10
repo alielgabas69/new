@@ -50,31 +50,17 @@ if _G.SandHubRuntime then
 	_G.SandHubRuntime.active = false
 end
 
-local function purgeOldHubUis()
-	local containers = { uiParent, playerGui, CoreGui, StarterGui }
+for _, container in ipairs({uiParent, playerGui, CoreGui}) do
 	pcall(function()
-		if typeof(gethui) == "function" then
-			local g = gethui()
-			if typeof(g) == "Instance" then
-				table.insert(containers, g)
+		for _, child in ipairs(container:GetChildren()) do
+			if string.find(child.Name, "SandHubUI_", 1, true) then
+				child:Destroy()
 			end
 		end
 	end)
-
-	for _, container in ipairs(containers) do
-		pcall(function()
-			for _, desc in ipairs(container:GetDescendants()) do
-				if desc:IsA("ScreenGui") and string.find(desc.Name, "SandHubUI_", 1, true) then
-					desc:Destroy()
-				end
-			end
-		end)
-	end
 end
 
-purgeOldHubUis()
-
-local sessionTag = "v66_" .. tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
+local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
 
 local runtime = {
 	phase = "initializing",
@@ -281,8 +267,10 @@ local function createToggle(labelText, yPos, stateKey)
 	end))
 end
 
-local function createUpgradeSubToggle(labelText, categoryKey, yPos)
+local function createUpgradeSubToggle(labelText, categoryKey, xScale, widthOffset, yPos)
 	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(xScale, widthOffset, 0, 26)
+	btn.Position = UDim2.new(xScale == 1 and 0 or (xScale == 0.5 and (categoryKey == "Backpack" and 0.5 or 0) or 0), 10, 0, yPos)
 	if categoryKey == "Backpack" then
 		btn.Position = UDim2.new(0.5, 3, 0, yPos)
 		btn.Size = UDim2.new(0.5, -13, 0, 26)
@@ -322,9 +310,9 @@ end
 
 createToggle("Auto Sell", 28, "autoSell")
 createToggle("Auto Upgrade", 68, "autoUpgrade")
-createUpgradeSubToggle("Shovel", "Shovel", 106)
-createUpgradeSubToggle("Backpack", "Backpack", 106)
-createUpgradeSubToggle("Pets", "Pet", 136)
+createUpgradeSubToggle("Shovel", "Shovel", 0.5, -13, 106)
+createUpgradeSubToggle("Backpack", "Backpack", 0.5, -13, 106)
+createUpgradeSubToggle("Pets", "Pet", 1, -20, 136)
 createToggle("Auto Dig", 170, "autoDig")
 createToggle("Auto Rebirth", 210, "autoRebirth")
 
