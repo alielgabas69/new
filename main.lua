@@ -517,7 +517,7 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Stabilized teleport above target
+-- Stabilized teleport above target (used for Auto Sell / fallback)
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -548,55 +548,76 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
--- Walk/pathfind to near target when close & clear; otherwise teleport above it
-local function walkOrTeleportAboveSand(aboveSandCf)
+-- Walk-only movement to nearest sand block in current area (no teleport)
+local function walkOnlyToSand(aboveSandCf)
 	local char = player.Character
 	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not aboveSandCf then
-		return moveToCFrameSafe(aboveSandCf, 6.0)
+		return false
 	end
 
-	local standGoal = aboveSandCf.Position + Vector3.new(0, 3.0, 0)
+	hum.PlatformStand = false
+	hum.Sit = false
+	root.Anchored = false
+
+	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 
-	if horizDist <= 55 then
-		local path = PathfindingService:CreatePath({
-			AgentRadius = 2.0,
-			AgentHeight = 5.0,
-			AgentCanJump = true,
-		})
-		local ok = pcall(function()
-			path:ComputeAsync(root.Position, standGoal)
-		end)
+	if horizDist <= 6.0 then
+		return true
+	end
 
-		if ok and path.Status == Enum.PathStatus.Success then
-			local waypoints = path:GetWaypoints()
-			if #waypoints > 1 then
-				setStatus("Walking to nearest sand...")
-				for i = 2, #waypoints do
-					if not runtime.active then break end
-					local wp = waypoints[i]
-					if wp.Action == Enum.PathWaypointAction.Jump then
-						hum.Jump = true
-					end
-					hum:MoveTo(wp.Position)
-					local reached = hum.MoveToFinished:Wait()
-					if not reached then
-						break
-					end
+	setStatus("Walking to nearest sand in area...")
+
+	local path = PathfindingService:CreatePath({
+		AgentRadius = 2.0,
+		AgentHeight = 5.0,
+		AgentCanJump = true,
+	})
+	local ok = pcall(function()
+		path:ComputeAsync(root.Position, standGoal)
+	end)
+
+	if ok and path.Status == Enum.PathStatus.Success then
+		local waypoints = path:GetWaypoints()
+		if #waypoints > 1 then
+			for i = 2, #waypoints do
+				if not runtime.active then break end
+				local wp = waypoints[i]
+				if wp.Action == Enum.PathWaypointAction.Jump then
+					hum.Jump = true
 				end
-
-				local finalRoot = getRootPart()
-				if finalRoot and (Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z) - Vector3.new(standGoal.X, 0, standGoal.Z)).Magnitude <= 5.5 then
-					return moveToCFrameSafe(aboveSandCf, 6.0)
+				hum:MoveTo(wp.Position)
+				local reached = hum.MoveToFinished:Wait()
+				if not reached then
+					break
 				end
 			end
 		end
 	end
 
-	setStatus("Teleporting above nearest sand...")
-	return moveToCFrameSafe(aboveSandCf, 6.0)
+	local walkDeadline = os.clock() + 8.0
+	while runtime.active and os.clock() < walkDeadline do
+		local curRoot = getRootPart()
+		local curHum = char:FindFirstChildOfClass("Humanoid")
+		if not curRoot or not curHum then break end
+
+		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
+		if remaining <= 6.0 then
+			return true
+		end
+
+		curHum:MoveTo(standGoal)
+		task.wait(0.25)
+	end
+
+	local finalRoot = getRootPart()
+	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.5 then
+		return true
+	end
+
+	return false
 end
 
 local function getTargetCFrame(inst)
@@ -636,7 +657,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: after game teleports to shop area at 0:00, find nearest sand block in current area & walk/teleport above it
+-- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in current area
 local function getTimeLeftGui()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -735,44 +756,36 @@ end
 
 local function findAboveNearestSandBlock(originPos)
 	local sandParts = collectAllSandParts()
-	if #sandParts == 0 then
+	if #sandParts == 0 or not originPos then
 		return nil
 	end
 
 	local nearestLocalPart
 	local bestLocalDist = math.huge
 
-	local nearestPart
-	local bestDist = math.huge
-
 	for _, part in ipairs(sandParts) do
 		local horiz = Vector2.new(part.Position.X - originPos.X, part.Position.Z - originPos.Z).Magnitude
 		local vert = math.abs(part.Position.Y - originPos.Y)
-		local dist = (part.Position - originPos).Magnitude
-
-		if horiz <= 65 and vert <= 25 and dist < bestLocalDist then
-			bestLocalDist = dist
-			nearestLocalPart = part
-		end
-
-		if dist < bestDist then
-			bestDist = dist
-			nearestPart = part
+		if horiz <= 35 and vert <= 15 then
+			local dist = (part.Position - originPos).Magnitude
+			if dist < bestLocalDist then
+				bestLocalDist = dist
+				nearestLocalPart = part
+			end
 		end
 	end
 
-	local anchorPart = nearestLocalPart or nearestPart
-	if not anchorPart then
+	if not nearestLocalPart then
 		return nil
 	end
 
-	local topPart = anchorPart
-	local highestTopY = anchorPart.Position.Y + (anchorPart.Size.Y * 0.5)
+	local topPart = nearestLocalPart
+	local highestTopY = nearestLocalPart.Position.Y + (nearestLocalPart.Size.Y * 0.5)
 
 	for _, part in ipairs(sandParts) do
-		if math.abs(part.Position.X - anchorPart.Position.X) <= 2.5
-			and math.abs(part.Position.Z - anchorPart.Position.Z) <= 2.5
-			and math.abs(part.Position.Y - anchorPart.Position.Y) <= 25 then
+		if math.abs(part.Position.X - nearestLocalPart.Position.X) <= 2.5
+			and math.abs(part.Position.Z - nearestLocalPart.Position.Z) <= 2.5
+			and math.abs(part.Position.Y - nearestLocalPart.Position.Y) <= 15 then
 			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
 			if partTopY > highestTopY then
 				highestTopY = partTopY
@@ -790,7 +803,7 @@ local function returnToNearestSandIfTimerExpired()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
 		local currentRoot = getRootPart()
-		local preZeroPos = currentRoot and currentRoot.Position or runtime.savedDigPosition
+		local preZeroPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 		local startingCharacter = player.Character
 
 		runtime.wasTimeZero = true
@@ -819,9 +832,12 @@ local function returnToNearestSandIfTimerExpired()
 			setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
 
 			local nowRoot = getRootPart()
-			local searchOrigin = (nowRoot and nowRoot.Position) or preZeroPos
-			if searchOrigin then
-				aboveSandCf = findAboveNearestSandBlock(searchOrigin)
+			local anchorPos = (nowRoot and nowRoot.Position) or preZeroPos
+			if anchorPos then
+				aboveSandCf = findAboveNearestSandBlock(anchorPos)
+				if not aboveSandCf and preZeroPos and anchorPos ~= preZeroPos then
+					aboveSandCf = findAboveNearestSandBlock(preZeroPos)
+				end
 			end
 
 			if aboveSandCf then
@@ -831,9 +847,13 @@ local function returnToNearestSandIfTimerExpired()
 		end
 
 		if runtime.active and aboveSandCf then
-			walkOrTeleportAboveSand(aboveSandCf)
-			runtime.savedDigPosition = aboveSandCf.Position
-			setStatus("At nearest sand block in area")
+			local walked = walkOnlyToSand(aboveSandCf)
+			if walked then
+				runtime.savedDigPosition = aboveSandCf.Position
+				setStatus("Walked to nearest sand in area")
+			else
+				setStatus("Could not walk to sand in area")
+			end
 		elseif runtime.active then
 			setStatus("No sand block found in area")
 		end
