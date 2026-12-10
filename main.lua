@@ -636,7 +636,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: after game teleports to shop area at 0:00, find nearest sand block & walk/teleport above it
+-- TimeLeft popup watcher: after game teleports to shop area at 0:00, find nearest sand block in current area & walk/teleport above it
 local function getTimeLeftGui()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -739,26 +739,40 @@ local function findAboveNearestSandBlock(originPos)
 		return nil
 	end
 
+	local nearestLocalPart
+	local bestLocalDist = math.huge
+
 	local nearestPart
 	local bestDist = math.huge
+
 	for _, part in ipairs(sandParts) do
+		local horiz = Vector2.new(part.Position.X - originPos.X, part.Position.Z - originPos.Z).Magnitude
+		local vert = math.abs(part.Position.Y - originPos.Y)
 		local dist = (part.Position - originPos).Magnitude
+
+		if horiz <= 65 and vert <= 25 and dist < bestLocalDist then
+			bestLocalDist = dist
+			nearestLocalPart = part
+		end
+
 		if dist < bestDist then
 			bestDist = dist
 			nearestPart = part
 		end
 	end
 
-	if not nearestPart then
+	local anchorPart = nearestLocalPart or nearestPart
+	if not anchorPart then
 		return nil
 	end
 
-	local topPart = nearestPart
-	local highestTopY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
+	local topPart = anchorPart
+	local highestTopY = anchorPart.Position.Y + (anchorPart.Size.Y * 0.5)
 
 	for _, part in ipairs(sandParts) do
-		if math.abs(part.Position.X - nearestPart.Position.X) <= 2.5
-			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 2.5 then
+		if math.abs(part.Position.X - anchorPart.Position.X) <= 2.5
+			and math.abs(part.Position.Z - anchorPart.Position.Z) <= 2.5
+			and math.abs(part.Position.Y - anchorPart.Position.Y) <= 25 then
 			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
 			if partTopY > highestTopY then
 				highestTopY = partTopY
@@ -776,7 +790,7 @@ local function returnToNearestSandIfTimerExpired()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
 		local currentRoot = getRootPart()
-		local preZeroPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
+		local preZeroPos = currentRoot and currentRoot.Position or runtime.savedDigPosition
 		local startingCharacter = player.Character
 
 		runtime.wasTimeZero = true
@@ -808,9 +822,6 @@ local function returnToNearestSandIfTimerExpired()
 			local searchOrigin = (nowRoot and nowRoot.Position) or preZeroPos
 			if searchOrigin then
 				aboveSandCf = findAboveNearestSandBlock(searchOrigin)
-				if not aboveSandCf and preZeroPos and searchOrigin ~= preZeroPos then
-					aboveSandCf = findAboveNearestSandBlock(preZeroPos)
-				end
 			end
 
 			if aboveSandCf then
@@ -822,9 +833,9 @@ local function returnToNearestSandIfTimerExpired()
 		if runtime.active and aboveSandCf then
 			walkOrTeleportAboveSand(aboveSandCf)
 			runtime.savedDigPosition = aboveSandCf.Position
-			setStatus("At nearest sand block")
+			setStatus("At nearest sand block in area")
 		elseif runtime.active then
-			setStatus("No sand block found")
+			setStatus("No sand block found in area")
 		end
 
 		runtime.timerReturnCooldownUntil = os.clock() + 3.0
@@ -1711,3 +1722,16 @@ task.spawn(function()
 
 	cleanupConnections()
 end)
+```[cite: 2]
+
+### How to Test & Verify
+<Steps>
+  <Step subtitle="First 0:00 Cycle" title="Run the Script and Let Timer Hit 0:00 Once">
+    Load the script in your current sand area and wait for the first `0:00` timer expiration and sand regeneration[cite: 2].
+    *Verification:* `Status:` shows `"At nearest sand block in area"` and your character walks/moves to the nearest sand block in your current area[cite: 2].
+  </Step>
+  <Step subtitle="Second 0:00 Cycle" title="Let the Timer Hit 0:00 a Second Time in Your Area">
+    Stay in your area while the timer counts down and hits `0:00` a second time[cite: 2].
+    *Verification:* `Status:` again shows `"At nearest sand block in area"` without sending you to another zone across the map[cite: 2].
+  </Step>
+</Steps>
