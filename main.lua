@@ -3,6 +3,7 @@ local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local PathfindingService = game:GetService("PathfindingService")
 
 local player = Players.LocalPlayer
 if not player then
@@ -153,7 +154,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.4"
+titleBar.Text = "SAND AUTO HUB v6.5"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -467,11 +468,11 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Stabilized movement & SellHut targets
+-- Stabilized teleport above target
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
-	if not char or not root or not cf then return end
+	if not char or not root or not cf then return false end
 
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum then
@@ -495,6 +496,58 @@ local function moveToCFrameSafe(cf, yLift)
 	end
 	task.wait(0.08)
 	zeroCharacterVelocities(char, root)
+	return true
+end
+
+-- Walk/pathfind to near target when close & clear; otherwise teleport above it
+local function walkOrTeleportAboveSand(aboveSandCf)
+	local char = player.Character
+	local root = getRootPart()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not root or not hum or not aboveSandCf then
+		return moveToCFrameSafe(aboveSandCf, 6.0)
+	end
+
+	local standGoal = aboveSandCf.Position + Vector3.new(0, 3.0, 0)
+	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+
+	if horizDist <= 55 then
+		local path = PathfindingService:CreatePath({
+			AgentRadius = 2.0,
+			AgentHeight = 5.0,
+			AgentCanJump = true,
+		})
+		local ok = pcall(function()
+			path:ComputeAsync(root.Position, standGoal)
+		end)
+
+		if ok and path.Status == Enum.PathStatus.Success then
+			local waypoints = path:GetWaypoints()
+			if #waypoints > 1 then
+				setStatus("Walking to nearest sand...")
+				for i = 2, #waypoints do
+					if not runtime.active then break end
+					local wp = waypoints[i]
+					if wp.Action == Enum.PathWaypointAction.Jump then
+						hum.Jump = true
+					end
+					hum:MoveTo(wp.Position)
+					local reached = hum.MoveToFinished:Wait()
+					if not reached then
+						break
+					end
+				end
+
+				local finalRoot = getRootPart()
+				if finalRoot and (Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z) - Vector3.new(standGoal.X, 0, standGoal.Z)).Magnitude <= 5.5 then
+					return moveToCFrameSafe(aboveSandCf, 6.0)
+				end
+			end
+		end
+	end
+
+	setStatus("Teleporting above nearest sand...")
+	return moveToCFrameSafe(aboveSandCf, 6.0)
 end
 
 local function getTargetCFrame(inst)
@@ -534,7 +587,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: continuously save dig position BEFORE 0:00, wait ~30s for sand regen, then return
+-- TimeLeft popup watcher: after game teleports to shop area at 0:00, find nearest sand block & walk/teleport above it
 local function getTimeLeftGui()
 	local gui = playerGui:FindFirstChild("Gui") or StarterGui:FindFirstChild("Gui")
 	local popups = gui and gui:FindFirstChild("Popups")
@@ -584,7 +637,6 @@ local function isTimeLeftAtZero()
 	return false
 end
 
--- Continuously saves position while not mid-sell or mid-timer-return
 local function updateSavedDigPosition()
 	if runtime.phase == "timer_return" or runtime.phase == "sell" then
 		return
@@ -608,7 +660,7 @@ local function isSandCandidatePart(part)
 		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
 end
 
-local function findAboveNearestSandBlock(originPos)
+local function collectAllSandParts()
 	local sandParts = {}
 
 	local function collectPart(part)
@@ -621,7 +673,7 @@ local function findAboveNearestSandBlock(originPos)
 		if child:IsA("BasePart") then
 			collectPart(child)
 		elseif child:IsA("Folder") or child:IsA("Model") then
-			for _, sub in ipairs(child:GetChildren()) do
+			for _, sub in ipairs(child:GetDescendants()) do
 				if sub:IsA("BasePart") then
 					collectPart(sub)
 				end
@@ -629,18 +681,22 @@ local function findAboveNearestSandBlock(originPos)
 		end
 	end
 
+	return sandParts
+end
+
+-- Finds the nearest sand block from originPos (current shop/lobby position) and returns topmost CFrame in that column
+local function findAboveNearestSandBlock(originPos)
+	local sandParts = collectAllSandParts()
 	if #sandParts == 0 then
 		return nil
 	end
 
 	local nearestPart
-	local bestHorizDist = math.huge
+	local bestDist = math.huge
 	for _, part in ipairs(sandParts) do
-		local dx = part.Position.X - originPos.X
-		local dz = part.Position.Z - originPos.Z
-		local horizDist = math.sqrt(dx * dx + dz * dz)
-		if horizDist < bestHorizDist then
-			bestHorizDist = horizDist
+		local dist = (part.Position - originPos).Magnitude
+		if dist < bestDist then
+			bestDist = dist
 			nearestPart = part
 		end
 	end
@@ -672,51 +728,57 @@ local function returnToNearestSandIfTimerExpired()
 
 	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
 		local currentRoot = getRootPart()
-		local lockedDigPosition = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
+		local preZeroPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 		local startingCharacter = player.Character
 
 		runtime.wasTimeZero = true
 		runtime.busy = true
 		runtime.phase = "timer_return"
-		setStatus("0:00 hit - waiting for game teleport...")
+		setStatus("0:00 hit - waiting shop teleport...")
 
-		if lockedDigPosition then
-			local teleportDeadline = os.clock() + 12
-			while runtime.active and os.clock() < teleportDeadline do
-				local checkRoot = getRootPart()
-				if player.Character ~= startingCharacter then
-					break
+		-- Wait briefly for the game to teleport you out of the dig site to the shop area
+		local teleportDeadline = os.clock() + 12
+		while runtime.active and os.clock() < teleportDeadline do
+			local checkRoot = getRootPart()
+			if player.Character ~= startingCharacter then
+				break
+			end
+			if preZeroPos and checkRoot and (checkRoot.Position - preZeroPos).Magnitude >= 15 then
+				break
+			end
+			task.wait(0.1)
+		end
+
+		-- Wait ~30s (32s max) for sand blocks to regenerate, locating nearest sand from current position
+		local regenStart = os.clock()
+		local sandDeadline = regenStart + 32
+		local aboveSandCf
+
+		while runtime.active and os.clock() < sandDeadline do
+			local elapsed = math.floor(os.clock() - regenStart)
+			setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
+
+			local nowRoot = getRootPart()
+			local searchOrigin = (nowRoot and nowRoot.Position) or preZeroPos
+			if searchOrigin then
+				aboveSandCf = findAboveNearestSandBlock(searchOrigin)
+				if not aboveSandCf and preZeroPos and searchOrigin ~= preZeroPos then
+					aboveSandCf = findAboveNearestSandBlock(preZeroPos)
 				end
-				if checkRoot and (checkRoot.Position - lockedDigPosition).Magnitude >= 15 then
-					break
-				end
-				task.wait(0.1)
 			end
 
-			local regenStart = os.clock()
-			local sandDeadline = regenStart + 32
-			local aboveSandCf
-
-			while runtime.active and os.clock() < sandDeadline do
-				local elapsed = math.floor(os.clock() - regenStart)
-				setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
-				aboveSandCf = findAboveNearestSandBlock(lockedDigPosition)
-				if aboveSandCf then
-					break
-				end
-				task.wait(0.35)
+			if aboveSandCf then
+				break
 			end
+			task.wait(0.35)
+		end
 
-			if runtime.active and aboveSandCf then
-				setStatus("Sand regenerated - returning...")
-				moveToCFrameSafe(aboveSandCf, 6.0)
-				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Returned above sand")
-			elseif runtime.active then
-				setStatus("No sand found near saved spot")
-			end
-		else
-			setStatus("No saved dig position")
+		if runtime.active and aboveSandCf then
+			walkOrTeleportAboveSand(aboveSandCf)
+			runtime.savedDigPosition = aboveSandCf.Position
+			setStatus("At nearest sand block")
+		elseif runtime.active then
+			setStatus("No sand block found")
 		end
 
 		runtime.timerReturnCooldownUntil = os.clock() + 3.0
