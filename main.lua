@@ -116,13 +116,14 @@ local function cleanupConnections()
 	clearDict(runtime.connections)
 end
 
--- Remotes
+-- Remotes & Islands
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
+local islandsFolder = ReplicatedStorage:FindFirstChild("Islands")
 
 local function markBackpackFullFromEvent()
 	if not runtime.active then return end
@@ -517,7 +518,34 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Stabilized teleport above target (used for Auto Sell only)
+-- Island SellCF lookup (ReplicatedStorage.Islands.<Island>.SellCF is a CFrameValue)
+local function getCurrentIslandSellCF(originPos)
+	local folder = islandsFolder or ReplicatedStorage:FindFirstChild("Islands")
+	if not folder or not originPos then
+		return nil, nil, math.huge
+	end
+
+	local bestIslandName
+	local bestCf
+	local bestDist = math.huge
+
+	for _, islandFolder in ipairs(folder:GetChildren()) do
+		local sellCfValue = islandFolder:FindFirstChild("SellCF")
+		if sellCfValue and sellCfValue:IsA("CFrameValue") then
+			local cf = sellCfValue.Value
+			local dist = (cf.Position - originPos).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestCf = cf
+				bestIslandName = islandFolder.Name
+			end
+		end
+	end
+
+	return bestIslandName, bestCf, bestDist
+end
+
+-- Stabilized teleport above target (fallback only)
 local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
@@ -892,7 +920,7 @@ local function fireSellRemoteOnce()
 	end)
 end
 
--- Auto Sell: tries in-place first, then teleports to SellHut & returns if still full
+-- Auto Sell: uses Islands.<Name>.SellCF to sell in place without teleporting
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -903,20 +931,26 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
+	local islandName = getCurrentIslandSellCF(root.Position)
 	local coinsBefore = getPlayerCoins()
 
-	setStatus("Selling...")
+	setStatus(islandName and ("Selling in place (" .. islandName .. ")...") or "Selling in place...")
 	fireSellRemoteOnce()
-	task.wait(0.25)
 
-	local coinsAfter = getPlayerCoins()
-	local soldInPlace = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore)
-		or not isBackpackPopupVisible()
+	local sellDeadline = os.clock() + 1.5
+	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
+		task.wait(0.25)
+		local coinsAfter = getPlayerCoins()
+		if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackPopupVisible() then
+			runtime.backpackFullSignal = false
+			return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
+		end
+		fireSellRemoteOnce()
+	end
 
-	if soldInPlace then
+	if not isBackpackPopupVisible() then
 		runtime.backpackFullSignal = false
-		return true, "Sold in place"
+		return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
 	end
 
 	local hutCf = findNearestSellHut(root.Position)
@@ -925,11 +959,12 @@ local function performAutoSell()
 		return false, "SellHut not found"
 	end
 
+	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 	setStatus("Moving to SellHut...")
 	moveToCFrameSafe(hutCf, 3.5)
 
-	local sellDeadline = os.clock() + 3.0
-	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
+	local hutDeadline = os.clock() + 3.0
+	while runtime.active and runtime.autoSell and os.clock() < hutDeadline do
 		fireSellRemoteOnce()
 		task.wait(0.3)
 		if not isBackpackPopupVisible() then
@@ -1692,7 +1727,7 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (in place first, SellHut + return fallback if still full)
+			-- Priority 2: Auto Sell (uses Islands.<Name>.SellCF to sell in place without teleporting)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
