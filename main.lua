@@ -530,35 +530,28 @@ local function getCurrentIslandSellCF(originPos)
 	return bestIslandName, bestCf, bestDist
 end
 
--- Walk-only movement strictly toward target inside current area (never teleports)
-local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
+-- Walk-only helper to reach a target position on foot (never teleports)
+local function walkToGoalOnFoot(goalPos, areaAnchorPos, maxHorizFromAnchor, arriveRadius, statusText)
 	local char = player.Character
 	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not hum or not aboveSandCf then
+	if not char or not root or not hum or not goalPos then
 		return false
-	end
-
-	if areaAnchorPos then
-		local targetHorizFromArea = Vector2.new(aboveSandCf.Position.X - areaAnchorPos.X, aboveSandCf.Position.Z - areaAnchorPos.Z).Magnitude
-		local targetVertFromArea = math.abs(aboveSandCf.Position.Y - areaAnchorPos.Y)
-		if targetHorizFromArea > 35 or targetVertFromArea > 15 then
-			return false
-		end
 	end
 
 	hum.PlatformStand = false
 	hum.Sit = false
 	root.Anchored = false
 
-	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
-	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-
-	if horizDist <= 5.5 then
+	local radius = arriveRadius or 5.5
+	local horizDist = (Vector3.new(goalPos.X, 0, goalPos.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+	if horizDist <= radius then
 		return true
 	end
 
-	setStatus("Walking to nearest sand in area...")
+	if statusText then
+		setStatus(statusText)
+	end
 
 	local path = PathfindingService:CreatePath({
 		AgentRadius = 2.0,
@@ -566,7 +559,7 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 		AgentCanJump = true,
 	})
 	local ok = pcall(function()
-		path:ComputeAsync(root.Position, standGoal)
+		path:ComputeAsync(root.Position, goalPos)
 	end)
 
 	if ok and path.Status == Enum.PathStatus.Success then
@@ -579,9 +572,9 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 				if not curRoot or not curHum then break end
 
 				local wp = waypoints[i]
-				if areaAnchorPos then
+				if areaAnchorPos and maxHorizFromAnchor then
 					local wpHoriz = Vector2.new(wp.Position.X - areaAnchorPos.X, wp.Position.Z - areaAnchorPos.Z).Magnitude
-					if wpHoriz > 42 then
+					if wpHoriz > maxHorizFromAnchor then
 						break
 					end
 				end
@@ -604,21 +597,63 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 		local curHum = char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 
-		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if remaining <= 5.5 then
+		local remaining = (Vector3.new(goalPos.X, 0, goalPos.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
+		if remaining <= radius then
 			return true
 		end
 
-		curHum:MoveTo(standGoal)
+		curHum:MoveTo(goalPos)
 		task.wait(0.25)
 	end
 
 	local finalRoot = getRootPart()
-	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.0 then
+	if finalRoot and (Vector3.new(goalPos.X, 0, goalPos.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= (radius + 1.5) then
 		return true
 	end
 
 	return false
+end
+
+-- Walk-only movement strictly toward target inside current area (never teleports)
+local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
+	if not aboveSandCf then
+		return false
+	end
+
+	if areaAnchorPos then
+		local targetHorizFromArea = Vector2.new(aboveSandCf.Position.X - areaAnchorPos.X, aboveSandCf.Position.Z - areaAnchorPos.Z).Magnitude
+		local targetVertFromArea = math.abs(aboveSandCf.Position.Y - areaAnchorPos.Y)
+		if targetHorizFromArea > 35 or targetVertFromArea > 15 then
+			return false
+		end
+	end
+
+	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
+	return walkToGoalOnFoot(standGoal, areaAnchorPos, 42, 5.5, "Walking to nearest sand in area...")
+end
+
+-- Find nearest workspace SellHut model (avoids brittle workspace:GetChildren()[index])
+local function findNearestSellHutPos(originPos)
+	if not originPos then return nil end
+	local bestPos
+	local bestDist = math.huge
+
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child:IsA("Model") and child.Name == "SellHut" then
+			local ok, cf = pcall(function()
+				return child:GetPivot()
+			end)
+			if ok and typeof(cf) == "CFrame" then
+				local dist = (cf.Position - originPos).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestPos = cf.Position
+				end
+			end
+		end
+	end
+
+	return bestPos
 end
 
 -- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
@@ -845,7 +880,7 @@ local function fireSellRemoteOnce(sellCf)
 	end)
 end
 
--- Auto Sell: strictly sells in place using Islands.<Name>.SellCF (never teleports)
+-- Auto Sell: walks into SellHut to sell (no teleport), then walks back to saved dig spot
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -856,29 +891,39 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	local islandName, sellCf = getCurrentIslandSellCF(root.Position)
+	local returnPos = runtime.savedDigPosition or root.Position
+	local islandName, islandSellCf = getCurrentIslandSellCF(root.Position)
+	local hutPos = findNearestSellHutPos(root.Position) or (islandSellCf and islandSellCf.Position)
 	local coinsBefore = getPlayerCoins()
 
-	setStatus(islandName and ("Selling in place (" .. islandName .. ")...") or "Selling in place...")
-	fireSellRemoteOnce(sellCf)
+	if hutPos then
+		walkToGoalOnFoot(hutPos, nil, nil, 5.0, islandName and ("Walking to SellHut (" .. islandName .. ")...") or "Walking to SellHut...")
+	end
 
-	local sellDeadline = os.clock() + 1.5
+	setStatus("Selling in SellHut...")
+	local sellDeadline = os.clock() + 2.0
+	local sold = false
 	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
+		fireSellRemoteOnce(islandSellCf)
 		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
 		if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackPopupVisible() then
-			runtime.backpackFullSignal = false
-			return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
+			sold = true
+			break
 		end
-		fireSellRemoteOnce(sellCf)
 	end
 
 	runtime.backpackFullSignal = false
-	if not isBackpackPopupVisible() then
-		return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
+
+	if returnPos and (root.Position - returnPos).Magnitude > 6.0 then
+		walkToGoalOnFoot(returnPos, nil, nil, 5.5, "Walking back to dig spot...")
 	end
 
-	return false, "Sold in place (no TP)"
+	if sold or not isBackpackPopupVisible() then
+		return true, islandName and ("Sold in SellHut (" .. islandName .. ")") or "Sold in SellHut"
+	end
+
+	return false, "SellHut sell pending"
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet
@@ -1629,7 +1674,7 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (in place via Islands.<Name>.SellCF, never teleports)
+			-- Priority 2: Auto Sell (walks into SellHut to sell, then walks back)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
