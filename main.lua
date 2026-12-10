@@ -267,7 +267,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.14"
+titleBar.Text = "SAND AUTO HUB v6.15"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -550,6 +550,20 @@ local function getCrateRubyPrice()
 	return DEFAULT_CRATE_COST_RUBIES
 end
 
+local function hasEnoughRubiesForCrate()
+	local rubies = getPlayerRubies()
+	if rubies == nil then
+		return false, nil, nil, "Cannot read Rubies"
+	end
+
+	local requiredRubies = getCrateRubyPrice()
+	if rubies < requiredRubies then
+		return false, rubies, requiredRubies, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+	end
+
+	return true, rubies, requiredRubies, nil
+end
+
 local function getTier6HatAmount()
 	local amountNode = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME, "Amount" })
 	if not amountNode then return nil end
@@ -626,9 +640,13 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Remote-first Auto Buy Crate (avoids opening UI menus in view)
+-- Remote-first Auto Buy Crate with strict pre-buy Ruby check
 local function invokeOrFireBuyCrateRemote()
 	if not buyCrateRemote then
+		return false
+	end
+	local hasRubies = select(1, hasEnoughRubiesForCrate())
+	if not hasRubies then
 		return false
 	end
 	local ok = pcall(function()
@@ -651,14 +669,9 @@ local function invokeOrFireBuyCrateRemote()
 end
 
 local function performAutoBuyCrate()
-	local rubies = getPlayerRubies()
-	if rubies == nil then
-		return false, "Cannot read Rubies"
-	end
-
-	local requiredRubies = getCrateRubyPrice()
-	if rubies < requiredRubies then
-		return false, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+	local canAfford, _, _, failReason = hasEnoughRubiesForCrate()
+	if not canAfford then
+		return false, failReason
 	end
 
 	local amountBefore = getTier6HatAmount()
@@ -676,7 +689,11 @@ local function performAutoBuyCrate()
 		return true, "Fired BuyCrate"
 	end
 
-	-- Silent fallback without opening menus on screen if BuyCrate remote is absent
+	local canAffordFallback, _, _, fallbackReason = hasEnoughRubiesForCrate()
+	if not canAffordFallback then
+		return false, fallbackReason
+	end
+
 	local checkoutBtn = getGuiRoot({ "Crates", "CheckoutFrame", "Checkout" })
 	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
 	if checkoutBtn or promptYes then
@@ -1947,7 +1964,7 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 5: Remote-first Auto Buy Crate (keeps UI frames out of view)
+			-- Priority 5: Remote-first Auto Buy Crate (only if enough Rubies)
 			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "buy_crate"
