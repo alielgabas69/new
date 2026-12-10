@@ -91,7 +91,8 @@ local runtime = {
 	buyCrateCooldownUntil = 0,
 	openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
-	wasTimeZero = false,
+	timerTriggeredThisCycle = false,
+	lastPositiveTimerSeen = false,
 	savedDigPosition = nil,
 	savedDigCFrame = nil,
 	lastKnownRebirthCost = nil,
@@ -266,7 +267,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.12"
+titleBar.Text = "SAND AUTO HUB v6.13"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -836,21 +837,13 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
--- Walk-only movement strictly toward target inside current area (never teleports)
-local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
+-- Always-on background walk to nearest sand block when timer hits 0:00
+local function walkToSandBlock(aboveSandCf)
 	local char = player.Character
 	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not aboveSandCf then
 		return false
-	end
-
-	if areaAnchorPos then
-		local targetHorizFromArea = Vector2.new(aboveSandCf.Position.X - areaAnchorPos.X, aboveSandCf.Position.Z - areaAnchorPos.Z).Magnitude
-		local targetVertFromArea = math.abs(aboveSandCf.Position.Y - areaAnchorPos.Y)
-		if targetHorizFromArea > 35 or targetVertFromArea > 15 then
-			return false
-		end
 	end
 
 	hum.PlatformStand = false
@@ -859,12 +852,11 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 
 	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-
-	if horizDist <= 5.5 then
+	if horizDist <= 5.0 then
 		return true
 	end
 
-	setStatus("Walking to nearest sand in area...")
+	setStatus("0:00 - walking to nearest sand...")
 
 	local path = PathfindingService:CreatePath({
 		AgentRadius = 2.0,
@@ -885,13 +877,6 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 				if not curRoot or not curHum then break end
 
 				local wp = waypoints[i]
-				if areaAnchorPos then
-					local wpHoriz = Vector2.new(wp.Position.X - areaAnchorPos.X, wp.Position.Z - areaAnchorPos.Z).Magnitude
-					if wpHoriz > 42 then
-						break
-					end
-				end
-
 				if wp.Action == Enum.PathWaypointAction.Jump then
 					curHum.Jump = true
 				end
@@ -904,19 +889,19 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 		end
 	end
 
-	local walkDeadline = os.clock() + 10.0
+	local walkDeadline = os.clock() + 12.0
 	while runtime.active and os.clock() < walkDeadline do
 		local curRoot = getRootPart()
 		local curHum = char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 
 		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if remaining <= 5.5 then
+		if remaining <= 5.0 then
 			return true
 		end
 
 		curHum:MoveTo(standGoal)
-		task.wait(0.25)
+		task.wait(0.2)
 	end
 
 	local finalRoot = getRootPart()
@@ -964,56 +949,63 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
-local function getTimeLeftGui()
-	return getGuiRoot({ "Popups", "TimeLeft" })
+-- Timer watcher: detects 0:00 reliably and walks to nearest sand in background
+local function parseTimerSeconds(txt)
+	if type(txt) ~= "string" then return nil end
+	local cleaned = string.lower(txt):gsub("[%s]", "")
+	if cleaned == "" then return nil end
+
+	local h, m, s = cleaned:match("^(%d+):(%d+):(%d+)$")
+	if h and m and s then
+		return (tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(s) or 0)
+	end
+
+	local a, b = cleaned:match("^(%d+):(%d+)$")
+	if a and b then
+		return (tonumber(a) or 0) * 60 + (tonumber(b) or 0)
+	end
+
+	local secsOnly = cleaned:match("^(%d+%.?%d*)s?$")
+	if secsOnly then
+		return tonumber(secsOnly)
+	end
+
+	return nil
 end
 
-local function isTimerTextZero(txt)
-	if type(txt) ~= "string" then return false end
-	local cleaned = string.lower(txt):gsub("[%s,]", "")
-	if cleaned == "" then return false end
+local function inspectTimerState()
+	local sawAnyTimer = false
+	local sawPositive = false
+	local sawZero = false
 
-	local hours, minutes, seconds = cleaned:match("(%d+):(%d+):(%d+)")
-	if hours and minutes and seconds then
-		return tonumber(hours) == 0 and tonumber(minutes) == 0 and tonumber(seconds) == 0
-	end
-
-	local first, second = cleaned:match("(%d+):(%d+)")
-	if first and second then
-		return tonumber(first) == 0 and tonumber(second) == 0
-	end
-
-	local numericText = cleaned:match("^%d+%.?%d*$")
-	if numericText then
-		local num = tonumber(numericText)
-		return num ~= nil and num <= 0
-	end
-
-	return false
-end
-
-local function isTimeLeftAtZero()
-	local timeLeftGui = getTimeLeftGui()
-	if not timeLeftGui then
-		return false
-	end
-
-	if (timeLeftGui:IsA("TextLabel") or timeLeftGui:IsA("TextButton")) and isTimerTextZero(timeLeftGui.Text) then
-		return true
-	end
-
-	for _, desc in ipairs(timeLeftGui:GetDescendants()) do
-		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and isTimerTextZero(desc.Text) then
-			return true
+	local function scanContainer(rootObj)
+		if not rootObj then return end
+		for _, desc in ipairs(rootObj:GetDescendants()) do
+			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+				local fullName = string.lower(desc:GetFullName())
+				local isTimerNamed = string.find(fullName, "timeleft", 1, true) ~= nil
+					or string.find(fullName, "timer", 1, true) ~= nil
+				local secs = parseTimerSeconds(desc.Text)
+				if secs ~= nil and (isTimerNamed or string.find(desc.Text, ":", 1, true) ~= nil or string.find(string.lower(desc.Text), "time", 1, true) ~= nil) then
+					sawAnyTimer = true
+					if secs <= 0 then
+						sawZero = true
+					elseif secs > 0 then
+						sawPositive = true
+					end
+				end
+			end
 		end
 	end
 
-	return false
+	scanContainer(playerGui:FindFirstChild("Gui"))
+	scanContainer(StarterGui:FindFirstChild("Gui"))
+
+	return sawZero, sawPositive, sawAnyTimer
 end
 
 local function updateSavedDigPosition()
-	if runtime.phase == "timer_return" or runtime.phase == "sell" or runtime.wasTimeZero then
+	if runtime.phase == "timer_return" or runtime.phase == "sell" then
 		return
 	end
 	local root = getRootPart()
@@ -1026,68 +1018,76 @@ end
 
 local function isSandCandidatePart(part)
 	if not part or not part:IsA("BasePart") then return false end
+	if not part.CanCollide and not part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+		return false
+	end
 	local lowerName = string.lower(part.Name)
 	return string.find(lowerName, "sand", 1, true) ~= nil
 		or string.find(lowerName, "dig", 1, true) ~= nil
+		or string.find(lowerName, "dune", 1, true) ~= nil
 		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
 end
 
 local function collectAllSandParts()
 	local sandParts = {}
-
-	local function collectPart(part)
-		if isSandCandidatePart(part) then
-			table.insert(sandParts, part)
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if isSandCandidatePart(desc) then
+			table.insert(sandParts, desc)
 		end
 	end
-
-	for _, child in ipairs(workspace:GetChildren()) do
-		if child:IsA("BasePart") then
-			collectPart(child)
-		elseif child:IsA("Folder") or child:IsA("Model") then
-			for _, sub in ipairs(child:GetDescendants()) do
-				if sub:IsA("BasePart") then
-					collectPart(sub)
-				end
-			end
-		end
-	end
-
 	return sandParts
 end
 
-local function findAboveNearestSandBlock(originPos)
+local function findAboveNearestSandBlock(originPos, currentPos)
 	local sandParts = collectAllSandParts()
-	if #sandParts == 0 or not originPos then
+	if #sandParts == 0 then
 		return nil
 	end
 
-	local nearestLocalPart
-	local bestLocalDist = math.huge
+	local anchor = currentPos or originPos
+	if not anchor then
+		return nil
+	end
 
+	local nearestPart
+	local bestDist = math.huge
+
+	-- First pass: sand blocks near saved/current area
 	for _, part in ipairs(sandParts) do
-		local horiz = Vector2.new(part.Position.X - originPos.X, part.Position.Z - originPos.Z).Magnitude
-		local vert = math.abs(part.Position.Y - originPos.Y)
-		if horiz <= 35 and vert <= 15 then
-			local dist = (part.Position - originPos).Magnitude
-			if dist < bestLocalDist then
-				bestLocalDist = dist
-				nearestLocalPart = part
+		local ref = originPos or anchor
+		local horiz = Vector2.new(part.Position.X - ref.X, part.Position.Z - ref.Z).Magnitude
+		local vert = math.abs(part.Position.Y - ref.Y)
+		if horiz <= 80 and vert <= 40 then
+			local dist = (part.Position - anchor).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				nearestPart = part
 			end
 		end
 	end
 
-	if not nearestLocalPart then
+	-- Fallback pass: any sand block closest to current position
+	if not nearestPart then
+		for _, part in ipairs(sandParts) do
+			local dist = (part.Position - anchor).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				nearestPart = part
+			end
+		end
+	end
+
+	if not nearestPart then
 		return nil
 	end
 
-	local topPart = nearestLocalPart
-	local highestTopY = nearestLocalPart.Position.Y + (nearestLocalPart.Size.Y * 0.5)
+	local topPart = nearestPart
+	local highestTopY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
 
 	for _, part in ipairs(sandParts) do
-		if math.abs(part.Position.X - nearestLocalPart.Position.X) <= 2.5
-			and math.abs(part.Position.Z - nearestLocalPart.Position.Z) <= 2.5
-			and math.abs(part.Position.Y - nearestLocalPart.Position.Y) <= 15 then
+		if math.abs(part.Position.X - nearestPart.Position.X) <= 3.0
+			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 3.0
+			and math.abs(part.Position.Y - nearestPart.Position.Y) <= 20 then
 			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
 			if partTopY > highestTopY then
 				highestTopY = partTopY
@@ -1099,44 +1099,43 @@ local function findAboveNearestSandBlock(originPos)
 	return CFrame.new(topPart.Position.X, highestTopY, topPart.Position.Z)
 end
 
-local function returnToNearestSandIfTimerExpired()
+local function runBackgroundTimerReturn()
 	local now = os.clock()
-	local zeroNow = isTimeLeftAtZero()
+	local zeroNow, positiveNow = inspectTimerState()
 
-	if zeroNow and not runtime.wasTimeZero and now >= runtime.timerReturnCooldownUntil then
+	if positiveNow then
+		runtime.lastPositiveTimerSeen = true
+		runtime.timerTriggeredThisCycle = false
+		updateSavedDigPosition()
+		return
+	end
+
+	if zeroNow and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
+		runtime.timerTriggeredThisCycle = true
+		runtime.timerReturnCooldownUntil = now + 4.0
+
+		local prevPhase = runtime.phase
+		runtime.phase = "timer_return"
+
 		local currentRoot = getRootPart()
 		local areaAnchorPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
-		local startingCharacter = player.Character
 
-		runtime.wasTimeZero = true
-		runtime.busy = true
-		runtime.phase = "timer_return"
-		setStatus("0:00 hit - waiting shop teleport...")
-
-		local teleportDeadline = os.clock() + 12
-		while runtime.active and os.clock() < teleportDeadline do
-			local checkRoot = getRootPart()
-			if player.Character ~= startingCharacter then
+		-- Wait briefly in case a shop/return teleport happens right at 0:00
+		local teleportWaitEnd = os.clock() + 3.0
+		while runtime.active and os.clock() < teleportWaitEnd do
+			local r = getRootPart()
+			if areaAnchorPos and r and (r.Position - areaAnchorPos).Magnitude >= 15 then
 				break
 			end
-			if areaAnchorPos and checkRoot and (checkRoot.Position - areaAnchorPos).Magnitude >= 15 then
-				break
-			end
-			task.wait(0.1)
+			task.wait(0.15)
 		end
 
-		local regenStart = os.clock()
-		local sandDeadline = regenStart + 32
+		-- Locate nearest sand block and walk to it
 		local aboveSandCf
-
-		while runtime.active and os.clock() < sandDeadline do
-			local elapsed = math.floor(os.clock() - regenStart)
-			setStatus("Waiting sand regen (" .. tostring(elapsed) .. "s / ~30s)...")
-
-			if areaAnchorPos then
-				aboveSandCf = findAboveNearestSandBlock(areaAnchorPos)
-			end
-
+		local searchDeadline = os.clock() + 32.0
+		while runtime.active and os.clock() < searchDeadline do
+			local r = getRootPart()
+			aboveSandCf = findAboveNearestSandBlock(areaAnchorPos, r and r.Position)
 			if aboveSandCf then
 				break
 			end
@@ -1144,27 +1143,22 @@ local function returnToNearestSandIfTimerExpired()
 		end
 
 		if runtime.active and aboveSandCf then
-			local walked = walkOnlyToSand(aboveSandCf, areaAnchorPos)
+			local walked = walkToSandBlock(aboveSandCf)
 			if walked then
 				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Walked to nearest sand in area")
+				setStatus("Walked to nearest sand")
 			else
-				setStatus("Could not reach sand in area by walking")
+				setStatus("Could not reach sand block")
 			end
 		elseif runtime.active then
-			setStatus("No sand block found in your area")
+			setStatus("No sand block found")
 		end
 
-		runtime.timerReturnCooldownUntil = os.clock() + 3.0
-		runtime.phase = "idle"
-		runtime.busy = false
-		return true
+		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
 	elseif not zeroNow then
-		runtime.wasTimeZero = false
+		runtime.timerTriggeredThisCycle = false
 		updateSavedDigPosition()
 	end
-
-	return false
 end
 
 local function fireSellRemoteOnce()
@@ -1892,12 +1886,11 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
--- Background position tracker so your last dig-site position is saved before 0:00
+-- Always-on background watcher for 0:00 timer & nearest sand block walk (no toggle needed)
 task.spawn(function()
+	updateSavedDigPosition()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if not isTimeLeftAtZero() and not runtime.wasTimeZero and runtime.phase ~= "timer_return" then
-			updateSavedDigPosition()
-		end
+		pcall(runBackgroundTimerReturn)
 		task.wait(0.2)
 	end
 end)
@@ -1931,7 +1924,7 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Buy Crate -> Auto Open Crate
+-- 2. Secondary loop: Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Buy Crate -> Auto Open Crate
 task.spawn(function()
 	checkIfRebirthOccurred()
 	updateSavedDigPosition()
@@ -1946,10 +1939,6 @@ task.spawn(function()
 			end
 
 			checkIfRebirthOccurred()
-
-			if not runtime.busy and returnToNearestSandIfTimerExpired() then
-				return
-			end
 
 			-- Priority 2: Auto Sell (in place first, SellHut + return fallback if still full)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
@@ -2016,9 +2005,9 @@ task.spawn(function()
 				runtime.busy = false
 			end
 
-			if not runtime.busy and not anyToggleEnabled() then
+			if runtime.phase ~= "timer_return" and not runtime.busy and not anyToggleEnabled() then
 				setStatus("Idle")
-			elseif not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
+			elseif runtime.phase ~= "timer_return" and not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
 				setStatus("Auto Sell: Ready")
 			end
 		end)
