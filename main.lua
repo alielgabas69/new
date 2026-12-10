@@ -389,21 +389,6 @@ local function getRootPart()
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
-local function zeroCharacterVelocities(char, root)
-	if char then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-	end
-	if root then
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-	end
-end
-
 local function parseNumber(raw)
 	if type(raw) == "number" then
 		return raw
@@ -545,37 +530,6 @@ local function getCurrentIslandSellCF(originPos)
 	return bestIslandName, bestCf, bestDist
 end
 
--- Stabilized teleport above target (fallback only)
-local function moveToCFrameSafe(cf, yLift)
-	local char = player.Character
-	local root = getRootPart()
-	if not char or not root or not cf then return false end
-
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		hum.PlatformStand = false
-		hum.Sit = false
-	end
-
-	local _, yRot = cf:ToEulerAnglesYXZ()
-	local targetPos = cf.Position + Vector3.new(0, yLift or 3.5, 0)
-	local targetCf = CFrame.new(targetPos) * CFrame.Angles(0, yRot, 0)
-
-	root.Anchored = true
-	zeroCharacterVelocities(char, root)
-	root.CFrame = targetCf
-	task.wait(0.2)
-
-	zeroCharacterVelocities(char, root)
-	root.Anchored = false
-	if hum then
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-	end
-	task.wait(0.08)
-	zeroCharacterVelocities(char, root)
-	return true
-end
-
 -- Walk-only movement strictly toward target inside current area (never teleports)
 local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	local char = player.Character
@@ -665,43 +619,6 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	end
 
 	return false
-end
-
-local function getTargetCFrame(inst)
-	if not inst then return nil end
-	if inst:IsA("BasePart") then
-		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5, 0)
-	elseif inst:IsA("Model") then
-		local ok, pivot = pcall(function() return inst:GetPivot() end)
-		if ok and typeof(pivot) == "CFrame" then
-			return pivot
-		end
-		local part = inst:FindFirstChildWhichIsA("BasePart", true)
-		if part then
-			return part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
-		end
-	end
-	return nil
-end
-
-local function findNearestSellHut(originPos)
-	local bestCf
-	local bestDist = math.huge
-
-	for _, child in ipairs(workspace:GetChildren()) do
-		if child.Name == "SellHut" or string.find(string.lower(child.Name), "sell", 1, true) then
-			local cf = getTargetCFrame(child)
-			if cf then
-				local dist = (cf.Position - originPos).Magnitude
-				if dist < bestDist then
-					bestDist = dist
-					bestCf = cf
-				end
-			end
-		end
-	end
-
-	return bestCf
 end
 
 -- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
@@ -909,18 +826,26 @@ local function returnToNearestSandIfTimerExpired()
 	return false
 end
 
-local function fireSellRemoteOnce()
+local function fireSellRemoteOnce(sellCf)
 	if not areaSellRemote then return end
 	pcall(function()
 		if areaSellRemote:IsA("RemoteEvent") then
-			areaSellRemote:FireServer()
+			if sellCf ~= nil then
+				areaSellRemote:FireServer(sellCf)
+			else
+				areaSellRemote:FireServer()
+			end
 		elseif areaSellRemote:IsA("RemoteFunction") then
-			areaSellRemote:InvokeServer()
+			if sellCf ~= nil then
+				areaSellRemote:InvokeServer(sellCf)
+			else
+				areaSellRemote:InvokeServer()
+			end
 		end
 	end)
 end
 
--- Auto Sell: uses Islands.<Name>.SellCF to sell in place without teleporting
+-- Auto Sell: strictly sells in place using Islands.<Name>.SellCF (never teleports)
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -931,11 +856,11 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	local islandName = getCurrentIslandSellCF(root.Position)
+	local islandName, sellCf = getCurrentIslandSellCF(root.Position)
 	local coinsBefore = getPlayerCoins()
 
 	setStatus(islandName and ("Selling in place (" .. islandName .. ")...") or "Selling in place...")
-	fireSellRemoteOnce()
+	fireSellRemoteOnce(sellCf)
 
 	local sellDeadline = os.clock() + 1.5
 	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
@@ -945,38 +870,15 @@ local function performAutoSell()
 			runtime.backpackFullSignal = false
 			return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
 		end
-		fireSellRemoteOnce()
+		fireSellRemoteOnce(sellCf)
 	end
 
+	runtime.backpackFullSignal = false
 	if not isBackpackPopupVisible() then
-		runtime.backpackFullSignal = false
 		return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
 	end
 
-	local hutCf = findNearestSellHut(root.Position)
-	if not hutCf then
-		runtime.backpackFullSignal = false
-		return false, "SellHut not found"
-	end
-
-	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
-	setStatus("Moving to SellHut...")
-	moveToCFrameSafe(hutCf, 3.5)
-
-	local hutDeadline = os.clock() + 3.0
-	while runtime.active and runtime.autoSell and os.clock() < hutDeadline do
-		fireSellRemoteOnce()
-		task.wait(0.3)
-		if not isBackpackPopupVisible() then
-			break
-		end
-	end
-
-	setStatus("Returning...")
-	moveToCFrameSafe(returnCf, 2.5)
-	runtime.backpackFullSignal = false
-
-	return true, "Sold & returned"
+	return false, "Sold in place (no TP)"
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet
@@ -1727,7 +1629,7 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (uses Islands.<Name>.SellCF to sell in place without teleporting)
+			-- Priority 2: Auto Sell (in place via Islands.<Name>.SellCF, never teleports)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
