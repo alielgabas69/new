@@ -913,7 +913,7 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
--- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
+-- Auto Dig: STRICTLY directly beneath the player's feet
 local function getEquippedDigRemote()
 	local char = player.Character
 	if not char then return nil, nil end
@@ -1722,16 +1722,3 @@ task.spawn(function()
 
 	cleanupConnections()
 end)
-```[cite: 2]
-
-### How to Test & Verify
-<Steps>
-  <Step subtitle="First 0:00 Cycle" title="Run the Script and Let Timer Hit 0:00 Once">
-    Load the script in your current sand area and wait for the first `0:00` timer expiration and sand regeneration[cite: 2].
-    *Verification:* `Status:` shows `"At nearest sand block in area"` and your character walks/moves to the nearest sand block in your current area[cite: 2].
-  </Step>
-  <Step subtitle="Second 0:00 Cycle" title="Let the Timer Hit 0:00 a Second Time in Your Area">
-    Stay in your area while the timer counts down and hits `0:00` a second time[cite: 2].
-    *Verification:* `Status:` again shows `"At nearest sand block in area"` without sending you to another zone across the map[cite: 2].
-  </Step>
-</Steps>
