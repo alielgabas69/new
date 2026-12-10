@@ -734,7 +734,7 @@ local function collectAllSandParts()
 		if child:IsA("BasePart") then
 			collectPart(child)
 		elseif child:IsA("Folder") or child:IsA("Model") then
-			for _, sub in ipairs(child:GetChildren()) do
+			for _, sub in ipairs(child:GetDescendants()) do
 				if sub:IsA("BasePart") then
 					collectPart(sub)
 				end
@@ -914,7 +914,7 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
--- Auto Dig: STRICTLY directly beneath the player's feet
+-- Auto Dig: STRICTLY directly beneath the player's feet (kept unchanged)
 local function getEquippedDigRemote()
 	local char = player.Character
 	if not char then return nil, nil end
@@ -942,6 +942,27 @@ local function findDigTargetUnderPlayer()
 	local rayResult = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), rayParams)
 	if rayResult and rayResult.Instance and rayResult.Instance:IsA("BasePart") then
 		return rayResult.Instance
+	end
+
+	if typeof(getnilinstances) == "function" then
+		local bestPart
+		local bestYDiff = math.huge
+		pcall(function()
+			for _, obj in ipairs(getnilinstances()) do
+				if obj:IsA("BasePart") and obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+					local dx = math.abs(obj.Position.X - root.Position.X)
+					local dz = math.abs(obj.Position.Z - root.Position.Z)
+					local dy = root.Position.Y - obj.Position.Y
+					if dx <= 3.0 and dz <= 3.0 and dy >= 0 and dy <= 10.0 and dy < bestYDiff then
+						bestYDiff = dy
+						bestPart = obj
+					end
+				end
+			end
+		end)
+		if bestPart then
+			return bestPart
+		end
 	end
 
 	return nil
@@ -1585,10 +1606,10 @@ end
 -- Background position tracker so your last dig-site position is saved before 0:00
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if not runtime.busy and not isTimeLeftAtZero() then
+		if not isTimeLeftAtZero() then
 			updateSavedDigPosition()
 		end
-		task.wait(0.5)
+		task.wait(0.2)
 	end
 end)
 
