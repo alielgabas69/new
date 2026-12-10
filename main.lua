@@ -267,7 +267,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.13"
+titleBar.Text = "SAND AUTO HUB v6.14"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -626,14 +626,28 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Separate Auto Buy Crate logic (using exact PlayerGui.Gui paths)
-local function confirmPromptPurchaseIfVisible()
-	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
-	if promptYes then
-		activateGuiControl(promptYes)
-		return true
+-- Remote-first Auto Buy Crate (avoids opening UI menus in view)
+local function invokeOrFireBuyCrateRemote()
+	if not buyCrateRemote then
+		return false
 	end
-	return false
+	local ok = pcall(function()
+		if runtime.capturedBuyArgs and runtime.capturedBuyArgs.n and runtime.capturedBuyArgs.n > 0 then
+			local args = { table.unpack(runtime.capturedBuyArgs, 1, runtime.capturedBuyArgs.n) }
+			if buyCrateRemote:IsA("RemoteEvent") then
+				buyCrateRemote:FireServer(table.unpack(args))
+			elseif buyCrateRemote:IsA("RemoteFunction") then
+				buyCrateRemote:InvokeServer(table.unpack(args))
+			end
+		else
+			if buyCrateRemote:IsA("RemoteEvent") then
+				buyCrateRemote:FireServer(TARGET_CRATE_NAME)
+			elseif buyCrateRemote:IsA("RemoteFunction") then
+				buyCrateRemote:InvokeServer(TARGET_CRATE_NAME)
+			end
+		end
+	end)
+	return ok == true
 end
 
 local function performAutoBuyCrate()
@@ -648,76 +662,30 @@ local function performAutoBuyCrate()
 	end
 
 	local amountBefore = getTier6HatAmount()
-	setStatus("Navigating crate buy menu...")
+	setStatus("Buying crate via remote...")
 
-	activateGuiControl(getGuiRoot({ "Buttons", "Skins" }))
-	task.wait(0.08)
+	if invokeOrFireBuyCrateRemote() then
+		local waitRemoteDeadline = os.clock() + 0.65
+		while runtime.active and os.clock() < waitRemoteDeadline do
+			local amountAfter = getTier6HatAmount()
+			if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
+				return true, "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+			end
+			task.wait(0.08)
+		end
+		return true, "Fired BuyCrate"
+	end
 
-	activateGuiControl(getGuiRoot({ "Inventory", "Buttons", "Crates" }))
-	task.wait(0.08)
-
-	activateGuiControl(getGuiRoot({ "Inventory", "Crates", "BuyCrates" }))
-	task.wait(0.08)
-
-	activateGuiControl(getGuiRoot({ "Crates", "Buttons", "HatCrates" }))
-	task.wait(0.08)
-
-	activateGuiControl(getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME }))
-	task.wait(0.08)
-
+	-- Silent fallback without opening menus on screen if BuyCrate remote is absent
 	local checkoutBtn = getGuiRoot({ "Crates", "CheckoutFrame", "Checkout" })
-	local clickedCheckout = activateGuiControl(checkoutBtn)
-	if not clickedCheckout and not buyCrateRemote then
-		return false, "Checkout button not found"
+	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
+	if checkoutBtn or promptYes then
+		activateGuiControl(checkoutBtn)
+		activateGuiControl(promptYes)
+		return true, "Sent crate purchase"
 	end
 
-	if clickedCheckout then
-		task.wait(0.12)
-		requiredRubies = getCrateRubyPrice()
-		rubies = getPlayerRubies()
-		if rubies ~= nil and rubies < requiredRubies then
-			return false, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies"
-		end
-
-		local confirmed = confirmPromptPurchaseIfVisible()
-		if not confirmed then
-			local waitPromptDeadline = os.clock() + 0.8
-			while runtime.active and os.clock() < waitPromptDeadline do
-				if confirmPromptPurchaseIfVisible() then
-					confirmed = true
-					break
-				end
-				task.wait(0.08)
-			end
-		end
-	elseif buyCrateRemote then
-		pcall(function()
-			if runtime.capturedBuyArgs and runtime.capturedBuyArgs.n and runtime.capturedBuyArgs.n > 0 then
-				local args = { table.unpack(runtime.capturedBuyArgs, 1, runtime.capturedBuyArgs.n) }
-				if buyCrateRemote:IsA("RemoteEvent") then
-					buyCrateRemote:FireServer(table.unpack(args))
-				elseif buyCrateRemote:IsA("RemoteFunction") then
-					buyCrateRemote:InvokeServer(table.unpack(args))
-				end
-			elseif buyCrateRemote:IsA("RemoteEvent") then
-				buyCrateRemote:FireServer(TARGET_CRATE_NAME)
-			elseif buyCrateRemote:IsA("RemoteFunction") then
-				buyCrateRemote:InvokeServer(TARGET_CRATE_NAME)
-			end
-		end)
-	end
-
-	local waitAmountDeadline = os.clock() + 1.2
-	while runtime.active and os.clock() < waitAmountDeadline do
-		confirmPromptPurchaseIfVisible()
-		local amountAfter = getTier6HatAmount()
-		if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
-			return true, "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
-		end
-		task.wait(0.1)
-	end
-
-	return true, "Buy crate step complete"
+	return false, "BuyCrate remote missing"
 end
 
 -- Separate Auto Open Crate logic (kept intact from working flow)
@@ -1052,7 +1020,6 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 	local nearestPart
 	local bestDist = math.huge
 
-	-- First pass: sand blocks near saved/current area
 	for _, part in ipairs(sandParts) do
 		local ref = originPos or anchor
 		local horiz = Vector2.new(part.Position.X - ref.X, part.Position.Z - ref.Z).Magnitude
@@ -1066,7 +1033,6 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 		end
 	end
 
-	-- Fallback pass: any sand block closest to current position
 	if not nearestPart then
 		for _, part in ipairs(sandParts) do
 			local dist = (part.Position - anchor).Magnitude
@@ -1120,7 +1086,6 @@ local function runBackgroundTimerReturn()
 		local currentRoot = getRootPart()
 		local areaAnchorPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 
-		-- Wait briefly in case a shop/return teleport happens right at 0:00
 		local teleportWaitEnd = os.clock() + 3.0
 		while runtime.active and os.clock() < teleportWaitEnd do
 			local r = getRootPart()
@@ -1130,7 +1095,6 @@ local function runBackgroundTimerReturn()
 			task.wait(0.15)
 		end
 
-		-- Locate nearest sand block and walk to it
 		local aboveSandCf
 		local searchDeadline = os.clock() + 32.0
 		while runtime.active and os.clock() < searchDeadline do
@@ -1983,7 +1947,7 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 5: Separate Auto Buy Crate
+			-- Priority 5: Remote-first Auto Buy Crate (keeps UI frames out of view)
 			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "buy_crate"
