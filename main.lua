@@ -62,6 +62,8 @@ end
 
 local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999))
 
+local CRATE_COST_RUBIES = 1500
+
 local runtime = {
 	phase = "initializing",
 	active = true,
@@ -75,12 +77,16 @@ local runtime = {
 	},
 	autoDig = false,
 	autoRebirth = false,
+	autoCrate = false,
+	capturedBuyArgs = nil,
+	capturedOpenArgs = nil,
 	backpackFullSignal = false,
 	busy = false,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
 	rebirthCooldownUntil = 0,
+	crateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
 	wasTimeZero = false,
 	savedDigPosition = nil,
@@ -116,14 +122,15 @@ local function cleanupConnections()
 	clearDict(runtime.connections)
 end
 
--- Remotes & Islands
+-- Remotes
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
 local checkoutRemote = eventsFolder and eventsFolder:FindFirstChild("Checkout")
 local rebirthRemote = eventsFolder and eventsFolder:FindFirstChild("Rebirth")
-local islandsFolder = ReplicatedStorage:FindFirstChild("Islands")
+local buyCrateRemote = eventsFolder and eventsFolder:FindFirstChild("BuyCrate")
+local sendOpenCrateRemote = eventsFolder and eventsFolder:FindFirstChild("SendOpenCrate")
 
 local function markBackpackFullFromEvent()
 	if not runtime.active then return end
@@ -139,6 +146,23 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 	end))
 end
 
+-- Optional non-intrusive spy to capture exact args if user manually buys/opens a crate
+pcall(function()
+	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
+		local oldNamecall
+		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+			if runtime.active and getnamecallmethod() == "FireServer" then
+				if buyCrateRemote and rawequal(self, buyCrateRemote) then
+					runtime.capturedBuyArgs = table.pack(...)
+				elseif sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
+					runtime.capturedOpenArgs = table.pack(...)
+				end
+			end
+			return oldNamecall(self, ...)
+		end)
+	end
+end)
+
 -- UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI_" .. sessionTag
@@ -148,7 +172,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(265, 314)
+mainFrame.Size = UDim2.fromOffset(265, 354)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -160,7 +184,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.7"
+titleBar.Text = "SAND AUTO HUB v6.8"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -221,7 +245,7 @@ local function setStatus(value)
 end
 
 local function anyToggleEnabled()
-	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig or runtime.autoRebirth
+	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig or runtime.autoRebirth or runtime.autoCrate
 end
 
 local function createToggle(labelText, yPos, stateKey)
@@ -256,6 +280,8 @@ local function createToggle(labelText, yPos, stateKey)
 			runtime.digCooldownUntil = 0
 		elseif stateKey == "autoRebirth" then
 			runtime.rebirthCooldownUntil = 0
+		elseif stateKey == "autoCrate" then
+			runtime.crateCooldownUntil = 0
 		end
 
 		local enabled = runtime[stateKey]
@@ -268,10 +294,8 @@ local function createToggle(labelText, yPos, stateKey)
 	end))
 end
 
-local function createUpgradeSubToggle(labelText, categoryKey, xScale, widthOffset, yPos)
+local function createUpgradeSubToggle(labelText, categoryKey, yPos)
 	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(xScale, widthOffset, 0, 26)
-	btn.Position = UDim2.new(xScale == 1 and 0 or (xScale == 0.5 and (categoryKey == "Backpack" and 0.5 or 0) or 0), 10, 0, yPos)
 	if categoryKey == "Backpack" then
 		btn.Position = UDim2.new(0.5, 3, 0, yPos)
 		btn.Size = UDim2.new(0.5, -13, 0, 26)
@@ -311,11 +335,12 @@ end
 
 createToggle("Auto Sell", 28, "autoSell")
 createToggle("Auto Upgrade", 68, "autoUpgrade")
-createUpgradeSubToggle("Shovel", "Shovel", 0.5, -13, 106)
-createUpgradeSubToggle("Backpack", "Backpack", 0.5, -13, 106)
-createUpgradeSubToggle("Pets", "Pet", 1, -20, 136)
+createUpgradeSubToggle("Shovel", "Shovel", 106)
+createUpgradeSubToggle("Backpack", "Backpack", 106)
+createUpgradeSubToggle("Pets", "Pet", 136)
 createToggle("Auto Dig", 170, "autoDig")
 createToggle("Auto Rebirth", 210, "autoRebirth")
+createToggle("Auto Crate", 250, "autoCrate")
 
 local isMinimized = false
 
@@ -324,7 +349,7 @@ trackConnection(minBtn.MouseButton1Click:Connect(function()
 	bodyFrame.Visible = not isMinimized
 	mainFrame.Size = isMinimized
 		and UDim2.fromOffset(265, 34)
-		or UDim2.fromOffset(265, 314)
+		or UDim2.fromOffset(265, 354)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
@@ -334,6 +359,7 @@ trackConnection(closeBtn.MouseButton1Click:Connect(function()
 	runtime.autoUpgrade = false
 	runtime.autoDig = false
 	runtime.autoRebirth = false
+	runtime.autoCrate = false
 	cleanupConnections()
 
 	local char = player.Character
@@ -440,6 +466,35 @@ local function readNumericNode(node)
 	return nil
 end
 
+local function getPlayerRubies()
+	local pGui = playerGui:FindFirstChild("Gui")
+	local sGui = StarterGui:FindFirstChild("Gui")
+
+	local candidates = {
+		pGui and pGui:FindFirstChild("Buttons") and pGui.Buttons:FindFirstChild("Rubies"),
+		sGui and sGui:FindFirstChild("Buttons") and sGui.Buttons:FindFirstChild("Rubies"),
+	}
+
+	for _, node in ipairs(candidates) do
+		local val = readNumericNode(node)
+		if val ~= nil then
+			return val
+		end
+	end
+
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if leaderstats then
+		for _, stat in ipairs(leaderstats:GetChildren()) do
+			if stat:IsA("ValueBase") and string.find(string.lower(stat.Name), "ruby", 1, true) then
+				local val = tonumber(stat.Value)
+				if val ~= nil then return val end
+			end
+		end
+	end
+
+	return nil
+end
+
 local function getPlayerCoins()
 	local pGui = playerGui:FindFirstChild("Gui")
 	local sGui = StarterGui:FindFirstChild("Gui")
@@ -518,97 +573,65 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Horizontal-only distance helper (works even when digging deep underground)
-local function horizDistance(a, b)
-	return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
+-- Auto Crate: BuyCrate (1500 Rubies) then SendOpenCrate
+local function invokeOrFireRemote(remote, packedArgs)
+	if not remote then return false, "Remote missing" end
+	local args = packedArgs and table.unpack(packedArgs, 1, packedArgs.n) or nil
+	return pcall(function()
+		if remote:IsA("RemoteEvent") then
+			if args ~= nil then
+				remote:FireServer(args)
+			else
+				remote:FireServer()
+			end
+		elseif remote:IsA("RemoteFunction") then
+			if args ~= nil then
+				remote:InvokeServer(args)
+			else
+				remote:InvokeServer()
+			end
+		end
+	end)
 end
 
--- Island SellCF lookup (ReplicatedStorage.Islands.<Island>.SellCF is a CFrameValue)
-local function getCurrentIslandSellCF(originPos)
-	local folder = islandsFolder or ReplicatedStorage:FindFirstChild("Islands")
-	if not folder or not originPos then
-		return nil, nil, math.huge
+local function performAutoCrate()
+	if not buyCrateRemote then
+		return false, "BuyCrate remote missing"
 	end
 
-	local bestIslandName
-	local bestCf
-	local bestDist = math.huge
+	local rubies = getPlayerRubies()
+	if rubies == nil then
+		return false, "Cannot read Rubies"
+	end
 
-	for _, islandFolder in ipairs(folder:GetChildren()) do
-		local sellCfValue = islandFolder:FindFirstChild("SellCF")
-		if sellCfValue and sellCfValue:IsA("CFrameValue") then
-			local cf = sellCfValue.Value
-			local dist = horizDistance(cf.Position, originPos)
-			if dist < bestDist then
-				bestDist = dist
-				bestCf = cf
-				bestIslandName = islandFolder.Name
-			end
+	if rubies < CRATE_COST_RUBIES then
+		return false, "Need " .. tostring(CRATE_COST_RUBIES) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+	end
+
+	setStatus("Buying crate (1500 Rubies)...")
+	local buyOk, buyErr = invokeOrFireRemote(buyCrateRemote, runtime.capturedBuyArgs)
+	if not buyOk then
+		return false, "BuyCrate failed: " .. tostring(buyErr)
+	end
+
+	task.wait(0.25)
+
+	if sendOpenCrateRemote then
+		setStatus("Opening crate...")
+		local openOk, openErr = invokeOrFireRemote(sendOpenCrateRemote, runtime.capturedOpenArgs)
+		if not openOk then
+			return false, "OpenCrate failed: " .. tostring(openErr)
 		end
 	end
 
-	return bestIslandName, bestCf, bestDist
+	return true, "Bought & opened crate"
 end
 
--- Find nearest SellHut model in Workspace (matches by island or horizontal distance)
-local function findNearestSellHut(originPos, islandName)
-	if not originPos then return nil end
-	local bestHut
-	local bestDist = math.huge
-
-	for _, child in ipairs(workspace:GetChildren()) do
-		if child:IsA("Model") and child.Name == "SellHut" then
-			local islandTag = child:FindFirstChild("Island", true)
-			if islandName and islandTag and islandTag:IsA("StringValue") and islandTag.Value == islandName then
-				return child
-			end
-
-			local ok, cf = pcall(function()
-				return child:GetPivot()
-			end)
-			if ok and typeof(cf) == "CFrame" then
-				local dist = horizDistance(cf.Position, originPos)
-				if dist < bestDist then
-					bestDist = dist
-					bestHut = child
-				end
-			end
-		end
-	end
-
-	return bestHut
-end
-
--- Touch SellHut parts remotely via firetouchinterest without moving character
-local function touchSellHutInPlace(root, hutModel)
-	if not root or not hutModel or typeof(firetouchinterest) ~= "function" then
-		return false
-	end
-
-	local touchedAny = false
-	for _, desc in ipairs(hutModel:GetDescendants()) do
-		if desc:IsA("BasePart") then
-			local hasTouch = desc:FindFirstChildOfClass("TouchTransmitter") ~= nil
-			local lower = string.lower(desc.Name)
-			if hasTouch or lower == "shopbase" or string.find(lower, "sell", 1, true) then
-				pcall(function()
-					firetouchinterest(root, desc, 0)
-					firetouchinterest(root, desc, 1)
-					touchedAny = true
-				end)
-			end
-		end
-	end
-	return touchedAny
-end
-
--- Instant anchored CFrame hop to SellCF / SellHut and straight back to exact underground CFrame
-local function hopToSellAndBackExact(sellCf, exactReturnCf)
+-- Stabilized teleport above target (used for Auto Sell only)
+local function moveToCFrameSafe(cf, yLift)
 	local char = player.Character
 	local root = getRootPart()
-	if not char or not root or not sellCf or not exactReturnCf then
-		return false
-	end
+	if not char or not root or not cf then return false end
 
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if hum then
@@ -616,36 +639,26 @@ local function hopToSellAndBackExact(sellCf, exactReturnCf)
 		hum.Sit = false
 	end
 
-	local sellStandCf = CFrame.new(sellCf.Position + Vector3.new(0, 3.0, 0))
+	local _, yRot = cf:ToEulerAnglesYXZ()
+	local targetPos = cf.Position + Vector3.new(0, yLift or 3.5, 0)
+	local targetCf = CFrame.new(targetPos) * CFrame.Angles(0, yRot, 0)
 
 	root.Anchored = true
 	zeroCharacterVelocities(char, root)
-	root.CFrame = sellStandCf
+	root.CFrame = targetCf
+	task.wait(0.2)
 
-	local sellDeadline = os.clock() + 1.5
-	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
-		pcall(function()
-			if areaSellRemote:IsA("RemoteEvent") then
-				areaSellRemote:FireServer()
-			elseif areaSellRemote:IsA("RemoteFunction") then
-				areaSellRemote:InvokeServer()
-			end
-		end)
-		task.wait(0.15)
-		if not isBackpackPopupVisible() then
-			break
-		end
-	end
-
-	zeroCharacterVelocities(char, root)
-	root.CFrame = exactReturnCf
-	task.wait(0.08)
 	zeroCharacterVelocities(char, root)
 	root.Anchored = false
+	if hum then
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+	task.wait(0.08)
+	zeroCharacterVelocities(char, root)
 	return true
 end
 
--- Walk-only movement strictly toward target inside current area after 0:00
+-- Walk-only movement strictly toward target inside current area (never teleports)
 local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	local char = player.Character
 	local root = getRootPart()
@@ -655,7 +668,7 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	end
 
 	if areaAnchorPos then
-		local targetHorizFromArea = horizDistance(aboveSandCf.Position, areaAnchorPos)
+		local targetHorizFromArea = Vector2.new(aboveSandCf.Position.X - areaAnchorPos.X, aboveSandCf.Position.Z - areaAnchorPos.Z).Magnitude
 		local targetVertFromArea = math.abs(aboveSandCf.Position.Y - areaAnchorPos.Y)
 		if targetHorizFromArea > 35 or targetVertFromArea > 15 then
 			return false
@@ -667,7 +680,7 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	root.Anchored = false
 
 	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
-	local horizDist = horizDistance(standGoal, root.Position)
+	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 
 	if horizDist <= 5.5 then
 		return true
@@ -695,7 +708,7 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 
 				local wp = waypoints[i]
 				if areaAnchorPos then
-					local wpHoriz = horizDistance(wp.Position, areaAnchorPos)
+					local wpHoriz = Vector2.new(wp.Position.X - areaAnchorPos.X, wp.Position.Z - areaAnchorPos.Z).Magnitude
 					if wpHoriz > 42 then
 						break
 					end
@@ -719,7 +732,7 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 		local curHum = char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 
-		local remaining = horizDistance(standGoal, curRoot.Position)
+		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
 		if remaining <= 5.5 then
 			return true
 		end
@@ -729,11 +742,48 @@ local function walkOnlyToSand(aboveSandCf, areaAnchorPos)
 	end
 
 	local finalRoot = getRootPart()
-	if finalRoot and horizDistance(standGoal, finalRoot.Position) <= 7.0 then
+	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.0 then
 		return true
 	end
 
 	return false
+end
+
+local function getTargetCFrame(inst)
+	if not inst then return nil end
+	if inst:IsA("BasePart") then
+		return inst.CFrame + Vector3.new(0, inst.Size.Y * 0.5, 0)
+	elseif inst:IsA("Model") then
+		local ok, pivot = pcall(function() return inst:GetPivot() end)
+		if ok and typeof(pivot) == "CFrame" then
+			return pivot
+		end
+		local part = inst:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.CFrame + Vector3.new(0, part.Size.Y * 0.5, 0)
+		end
+	end
+	return nil
+end
+
+local function findNearestSellHut(originPos)
+	local bestCf
+	local bestDist = math.huge
+
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child.Name == "SellHut" or string.find(string.lower(child.Name), "sell", 1, true) then
+			local cf = getTargetCFrame(child)
+			if cf then
+				local dist = (cf.Position - originPos).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestCf = cf
+				end
+			end
+		end
+	end
+
+	return bestCf
 end
 
 -- TimeLeft popup watcher: after 0:00, walk only to nearest sand block in your original area
@@ -840,7 +890,7 @@ local function findAboveNearestSandBlock(originPos)
 	local bestLocalDist = math.huge
 
 	for _, part in ipairs(sandParts) do
-		local horiz = horizDistance(part.Position, originPos)
+		local horiz = Vector2.new(part.Position.X - originPos.X, part.Position.Z - originPos.Z).Magnitude
 		local vert = math.abs(part.Position.Y - originPos.Y)
 		if horiz <= 35 and vert <= 15 then
 			local dist = (part.Position - originPos).Magnitude
@@ -952,7 +1002,7 @@ local function fireSellRemoteOnce()
 	end)
 end
 
--- Auto Sell: tries in-place SellHut touch + AreaSell first, then instant hop to SellCF & back to exact underground depth
+-- Auto Sell: tries in-place first, then teleports to SellHut & returns if still full
 local function performAutoSell()
 	if not areaSellRemote then
 		return false, "AreaSell remote missing"
@@ -963,40 +1013,45 @@ local function performAutoSell()
 		return false, "No character"
 	end
 
-	local exactUndergroundCf = root.CFrame
-	local islandName, islandSellCf = getCurrentIslandSellCF(root.Position)
-	local hutModel = findNearestSellHut(root.Position, islandName)
+	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 	local coinsBefore = getPlayerCoins()
 
-	setStatus(islandName and ("Selling (" .. islandName .. ")...") or "Selling...")
-	if hutModel then
-		touchSellHutInPlace(root, hutModel)
-	end
+	setStatus("Selling...")
 	fireSellRemoteOnce()
 	task.wait(0.25)
 
 	local coinsAfter = getPlayerCoins()
-	if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackPopupVisible() then
+	local soldInPlace = (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore)
+		or not isBackpackPopupVisible()
+
+	if soldInPlace then
 		runtime.backpackFullSignal = false
-		return true, islandName and ("Sold in place (" .. islandName .. ")") or "Sold in place"
+		return true, "Sold in place"
 	end
 
-	local targetSellCf = islandSellCf
-	if not targetSellCf and hutModel then
-		local ok, piv = pcall(function() return hutModel:GetPivot() end)
-		if ok and typeof(piv) == "CFrame" then
-			targetSellCf = piv
+	local hutCf = findNearestSellHut(root.Position)
+	if not hutCf then
+		runtime.backpackFullSignal = false
+		return false, "SellHut not found"
+	end
+
+	setStatus("Moving to SellHut...")
+	moveToCFrameSafe(hutCf, 3.5)
+
+	local sellDeadline = os.clock() + 3.0
+	while runtime.active and runtime.autoSell and os.clock() < sellDeadline do
+		fireSellRemoteOnce()
+		task.wait(0.3)
+		if not isBackpackPopupVisible() then
+			break
 		end
 	end
 
-	if targetSellCf then
-		hopToSellAndBackExact(targetSellCf, exactUndergroundCf)
-		runtime.backpackFullSignal = false
-		return true, islandName and ("Sold & returned (" .. islandName .. ")") or "Sold & returned"
-	end
-
+	setStatus("Returning...")
+	moveToCFrameSafe(returnCf, 2.5)
 	runtime.backpackFullSignal = false
-	return false, "SellCF / SellHut not found"
+
+	return true, "Sold & returned"
 end
 
 -- Auto Dig: STRICTLY directly beneath the player's feet
@@ -1727,7 +1782,7 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth
+-- 2. Secondary loop: Timer return -> Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Crate
 task.spawn(function()
 	checkIfRebirthOccurred()
 	updateSavedDigPosition()
@@ -1747,7 +1802,7 @@ task.spawn(function()
 				return
 			end
 
-			-- Priority 2: Auto Sell (in-place SellHut touch + AreaSell, with exact underground CFrame hop fallback)
+			-- Priority 2: Auto Sell (in place first, SellHut + return fallback if still full)
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil then
 				if isBackpackFull() then
 					runtime.busy = true
@@ -1787,6 +1842,23 @@ task.spawn(function()
 				elseif coins == nil then
 					setStatus("Cannot read coins")
 					runtime.rebirthCooldownUntil = os.clock() + 1.0
+				end
+			end
+
+			-- Priority 5: Auto Crate (BuyCrate 1500 Rubies -> SendOpenCrate)
+			if runtime.autoCrate and not runtime.busy and now >= runtime.crateCooldownUntil then
+				local rubies = getPlayerRubies()
+				if rubies ~= nil and rubies >= CRATE_COST_RUBIES then
+					runtime.busy = true
+					runtime.phase = "crate"
+					local bought, msg = performAutoCrate()
+					setStatus(msg)
+					runtime.crateCooldownUntil = bought and (os.clock() + 0.4) or (os.clock() + 1.0)
+					runtime.phase = "idle"
+					runtime.busy = false
+				elseif rubies == nil then
+					setStatus("Cannot read Rubies")
+					runtime.crateCooldownUntil = os.clock() + 1.0
 				end
 			end
 
