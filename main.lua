@@ -218,7 +218,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(265, 432)
+mainFrame.Size = UDim2.fromOffset(265, 464)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -370,11 +370,30 @@ createToggle("Auto Rebirth", 250, "autoRebirth", false)
 createToggle("Auto Buy Crate", 290, "autoBuyCrate", false)
 createToggle("Auto Open Crate", 330, "autoOpenCrate", false)
 
+local guiBindLabel = Instance.new("TextLabel")
+guiBindLabel.Size = UDim2.new(1, -20, 0, 26)
+guiBindLabel.Position = UDim2.fromOffset(10, 370)
+guiBindLabel.BackgroundColor3 = Color3.fromRGB(34, 39, 50)
+guiBindLabel.Text = "Hide/Show GUI: Left Ctrl"
+guiBindLabel.TextColor3 = Color3.fromRGB(190, 205, 225)
+guiBindLabel.Font = Enum.Font.GothamBold
+guiBindLabel.TextSize = 11
+guiBindLabel.ZIndex = 6
+guiBindLabel.Parent = bodyFrame
+Instance.new("UICorner", guiBindLabel).CornerRadius = UDim.new(0, 6)
+
+trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+	if input.KeyCode == Enum.KeyCode.LeftControl then
+		screenGui.Enabled = not screenGui.Enabled
+	end
+end))
+
 local isMinimized = false
 trackConn(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	bodyFrame.Visible = not isMinimized
-	mainFrame.Size = isMinimized and UDim2.fromOffset(265, 34) or UDim2.fromOffset(265, 432)
+	mainFrame.Size = isMinimized and UDim2.fromOffset(265, 34) or UDim2.fromOffset(265, 464)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
