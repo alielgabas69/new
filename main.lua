@@ -64,6 +64,7 @@ local runtime = {
 	cratesBoughtCount = 0,
 	cratesOpenedCount = 0,
 	lastBuyCrateStatus = nil,
+	crateInsufficientNotified = false,
 	capturedOpenArgs = nil,
 	backpackFullSignal = false,
 	busy = false,
@@ -1050,7 +1051,10 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 		runtime[stateKey] = enabled
 		local cdKey = stateKey .. "CooldownUntil"
 		if runtime[cdKey] ~= nil then runtime[cdKey] = 0 end
-		if stateKey == "autoBuyCrate" then runtime.lastBuyCrateStatus = nil end
+		if stateKey == "autoBuyCrate" then
+			runtime.lastBuyCrateStatus = nil
+			runtime.crateInsufficientNotified = false
+		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end)
 end
@@ -1224,8 +1228,23 @@ local function performAutoBuyCrate()
 	local requiredRubies = getCrateRubyPrice()
 	local rubies = getPlayerRubies()
 	if rubies ~= nil and rubies < requiredRubies then
-		runtime.lastBuyCrateStatus = "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
-		return false, runtime.lastBuyCrateStatus
+		if not runtime.crateInsufficientNotified then
+			runtime.crateInsufficientNotified = true
+			runtime.lastBuyCrateStatus = nil
+			local warning = "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+			setStatus(warning)
+			task.delay(3, function()
+				if runtime.active and _G.SandHubRuntime == runtime and runtime.autoBuyCrate
+					and runtime.statusText == warning then
+					setStatus(anyToggleEnabled() and "Active" or "Idle")
+				end
+			end)
+		end
+		return false, ""
+	end
+	-- Re-arm the one-time warning only after the player can afford the crate.
+	if rubies ~= nil and rubies >= requiredRubies then
+		runtime.crateInsufficientNotified = false
 	end
 
 	if not tier6HatCrateInst or not tier6HatCrateInst.Parent then
@@ -1650,9 +1669,12 @@ local function findSandBlockDirectlyBelow(root, char)
 		if isValidSandDigTarget(part) and not part:IsDescendantOf(char) then
 			local dx = math.abs(part.Position.X - root.Position.X)
 			local dz = math.abs(part.Position.Z - root.Position.Z)
+			local horizontalReachX = (part.Size.X * 0.5) + 1.25
+			local horizontalReachZ = (part.Size.Z * 0.5) + 1.25
 			local vertical = root.Position.Y - (part.Position.Y + part.Size.Y * 0.5)
 
-			if dx <= 3.5 and dz <= 3.5 and vertical >= -1.0 and vertical <= 10.0
+			if dx <= horizontalReachX and dz <= horizontalReachZ
+				and vertical >= -0.5 and vertical <= 8.0
 				and vertical < bestVerticalDistance then
 				bestVerticalDistance = vertical
 				bestPart = part
@@ -1689,9 +1711,20 @@ local function performAutoDig()
 
 	digRayParams.FilterDescendantsInstances = { char }
 	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
-	local target = hit and isValidSandDigTarget(hit.Instance) and hit.Instance or nil
+	local target = nil
+	if hit and isValidSandDigTarget(hit.Instance) then
+		local candidate = hit.Instance
+		local topY = candidate.Position.Y + candidate.Size.Y * 0.5
+		local horizontalX = math.abs(candidate.Position.X - root.Position.X)
+		local horizontalZ = math.abs(candidate.Position.Z - root.Position.Z)
+		local overlapsPlayer = horizontalX <= candidate.Size.X * 0.5 + 1.25
+			and horizontalZ <= candidate.Size.Z * 0.5 + 1.25
+		local belowPlayer = topY <= root.Position.Y + 0.5 and topY >= root.Position.Y - 8.0
+		if overlapsPlayer and belowPlayer then target = candidate end
+	end
 
-	-- If the ray hits a floor/platform/decorative part, search only known sand.
+	-- If the ray hits a floor/platform/decorative part or a sand block outside
+	-- the player's footprint, search only known sand blocks directly below.
 	if not target then
 		target = findSandBlockDirectlyBelow(root, char)
 	end
@@ -2063,7 +2096,10 @@ local function tryUpgradeSmart()
 		end
 	end
 	if not chosen then
-		return false, "No affordable upgrades (" .. tostring(math.floor(coins)) .. " coins)"
+		if not runtime.autoDig then
+			setStatus(anyToggleEnabled() and "Active" or "Idle")
+		end
+		return false, ""
 	end
 
 	setStatus("Upgrading (" .. chosen.category .. "): " .. chosen.name)
@@ -2155,7 +2191,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.phase = phaseName
 	local okCall, actionOk, msg = pcall(actionFn)
 	if okCall then
-		setStatus(msg)
+		if msg ~= nil and msg ~= "" then setStatus(msg) end
 		if onDone then onDone(actionOk) end
 	else
 		setStatus("Error (" .. phaseName .. "): " .. tostring(actionOk))
