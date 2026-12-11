@@ -2536,6 +2536,57 @@ local function fireChestDig(remoteClick, chestPart)
 	return ok
 end
 
+local chestLockSavedCollide = nil
+local chestCharacterLocked = false
+
+local function setChestCharacterLocked(locked)
+	local char = player.Character
+	local root = getRootPart()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if locked then
+		if not chestCharacterLocked and char then
+			chestLockSavedCollide = {}
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					chestLockSavedCollide[part] = part.CanCollide
+					part.CanCollide = false
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end
+		chestCharacterLocked = true
+		if root then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.Anchored = true
+		end
+		if hum then
+			hum.Sit = false
+			hum.PlatformStand = false
+		end
+	else
+		chestCharacterLocked = false
+		if char and chestLockSavedCollide then
+			for part, wasCollidable in pairs(chestLockSavedCollide) do
+				if part and part.Parent then
+					part.CanCollide = wasCollidable
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end
+		chestLockSavedCollide = nil
+		if root then
+			root.Anchored = false
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+		restoreCharacterMovementState(char)
+	end
+end
+
 local function stableTeleportToChest(chestPart)
 	local char = player.Character
 	local root = getRootPart()
@@ -2543,38 +2594,26 @@ local function stableTeleportToChest(chestPart)
 	if not char or not root or not hum or not chestPart or not chestPart.Parent then return false end
 	if hum.Health <= 0 then return false end
 
-	restoreCharacterMovementState(char)
-
-	local savedCollide = {}
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			savedCollide[part] = part.CanCollide
-			part.CanCollide = false
-			part.AssemblyLinearVelocity = Vector3.zero
-			part.AssemblyAngularVelocity = Vector3.zero
-		end
-	end
+	setChestCharacterLocked(true)
 
 	local _, yRot = root.CFrame:ToEulerAnglesYXZ()
 	local insideCf = CFrame.new(chestPart.Position) * CFrame.Angles(0, yRot, 0)
 
+	root.Anchored = false
 	pcall(function() char:PivotTo(insideCf) end)
 	if (root.Position - insideCf.Position).Magnitude > 0.5 then
 		root.CFrame = insideCf
 	end
 
-	task.wait(0.06)
-
-	for part, wasCollidable in pairs(savedCollide) do
-		if part and part.Parent then
-			part.CanCollide = wasCollidable
-			part.AssemblyLinearVelocity = Vector3.zero
-			part.AssemblyAngularVelocity = Vector3.zero
-		end
+	task.wait(0.05)
+	if not root.Parent or not char.Parent then
+		setChestCharacterLocked(false)
+		return false
 	end
 
-	if not root.Parent or not char.Parent then return false end
-	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Anchored = true
 	return true
 end
 
@@ -2647,6 +2686,7 @@ task.spawn(function()
 					setStatus("Chest Dig error: " .. tostring(errRun))
 				end
 			else
+				setChestCharacterLocked(false)
 				-- No selected chest is available. Do not teleport to an old saved
 				-- CFrame; release the shared lock so Auto Dig continues beneath the
 				-- character's current, physically valid position.
@@ -2657,15 +2697,21 @@ task.spawn(function()
 				end
 			end
 
+			if not runtime.autoDigChests or not runtime.active then
+				setChestCharacterLocked(false)
+			end
+
 			runtime.chestWorkerActive = false
 			releaseRuntimeLock(chestLockOwner)
 			-- Give normal Auto Dig time to work when no chest is available;
 			-- continue polling so newly spawned chests are picked up automatically.
 			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.9)
 		else
+			setChestCharacterLocked(false)
 			task.wait(0.2)
 		end
 	end
+	setChestCharacterLocked(false)
 end)
 
 -- 1. Dedicated priority loop: Auto Dig
