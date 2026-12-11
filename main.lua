@@ -127,56 +127,6 @@ local function cleanupConns()
 	clearDict(runtime.connections)
 end
 
--- Non-stiff character state helper
-local function restoreCharacterMovementState(char)
-	char = char or player.Character
-	if not char then return end
-	local root = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.Anchored = false
-			if part.Name ~= "HumanoidRootPart" then
-				part.CanCollide = true
-			end
-			part.AssemblyLinearVelocity = Vector3.zero
-			part.AssemblyAngularVelocity = Vector3.zero
-		end
-	end
-
-	if root then
-		root.Anchored = false
-		root.CanCollide = true
-	end
-
-	if hum then
-		hum.PlatformStand = false
-		hum.Sit = false
-		hum.AutoRotate = true
-		local state = hum:GetState()
-		if state == Enum.HumanoidStateType.PlatformStanding
-			or state == Enum.HumanoidStateType.Physics
-			or state == Enum.HumanoidStateType.Seated
-			or state == Enum.HumanoidStateType.FallingDown
-			or state == Enum.HumanoidStateType.Ragdoll then
-			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
-		end
-	end
-
-	local animate = char:FindFirstChild("Animate")
-	if animate and animate:IsA("LocalScript") and not animate.Enabled then
-		animate.Enabled = true
-	end
-end
-
-restoreCharacterMovementState(player.Character)
-trackConn(player.CharacterAdded:Connect(function(newChar)
-	if not runtime.active then return end
-	task.wait(0.15)
-	restoreCharacterMovementState(newChar)
-end))
-
 -- Anti-AFK: enabled by default; the Control toggle remains the user's override.
 local function performAntiAFK()
 	if not runtime.active or not runtime.antiAFK or _G.SandHubRuntime ~= runtime then return false end
@@ -329,6 +279,13 @@ end
 local function getRootPart()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function unanchorRoot()
+	local root = getRootPart()
+	if root and root.Anchored then
+		root.Anchored = false
+	end
 end
 
 local function getPlayerRubies()
@@ -825,66 +782,6 @@ local function addToggleCard(parentPage, section, title, subtitle, orderIdx, ini
 	return { card = card, setVisual = setVisual }
 end
 
-local function addActionButtonCard(parentPage, section, title, subtitle, buttonText, orderIdx, onClick)
-	local card = Instance.new("Frame")
-	card.LayoutOrder = orderIdx
-	card.Size = UDim2.new(1, 0, 0, 56)
-	card.BackgroundColor3 = THEME.CardBg
-	card.BorderSizePixel = 0
-	card.ZIndex = 7
-	card.Parent = parentPage
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
-	if section then section.register(card) end
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = THEME.CardBorder
-	stroke.Thickness = 1
-	stroke.Parent = card
-
-	local titleLbl = Instance.new("TextLabel")
-	titleLbl.Size = UDim2.new(1, -104, 0, 20)
-	titleLbl.Position = UDim2.fromOffset(14, 9)
-	titleLbl.BackgroundTransparency = 1
-	titleLbl.Text = title
-	titleLbl.TextColor3 = THEME.TextPrimary
-	titleLbl.Font = Enum.Font.GothamBold
-	titleLbl.TextSize = 13
-	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.ZIndex = 8
-	titleLbl.Parent = card
-
-	local descLbl = Instance.new("TextLabel")
-	descLbl.Size = UDim2.new(1, -104, 0, 18)
-	descLbl.Position = UDim2.fromOffset(14, 29)
-	descLbl.BackgroundTransparency = 1
-	descLbl.Text = subtitle
-	descLbl.TextColor3 = THEME.TextSecondary
-	descLbl.Font = Enum.Font.Gotham
-	descLbl.TextSize = 11
-	descLbl.TextXAlignment = Enum.TextXAlignment.Left
-	descLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	descLbl.ZIndex = 8
-	descLbl.Parent = card
-
-	local actionBtn = Instance.new("TextButton")
-	actionBtn.Size = UDim2.fromOffset(78, 28)
-	actionBtn.Position = UDim2.new(1, -90, 0.5, -14)
-	actionBtn.BackgroundColor3 = THEME.AccentBlue
-	actionBtn.BorderSizePixel = 0
-	actionBtn.Text = buttonText
-	actionBtn.TextColor3 = THEME.TextPrimary
-	actionBtn.Font = Enum.Font.GothamBold
-	actionBtn.TextSize = 11
-	actionBtn.ZIndex = 8
-	actionBtn.Parent = card
-	Instance.new("UICorner", actionBtn).CornerRadius = UDim.new(0, 6)
-
-	trackConn(actionBtn.Activated:Connect(function()
-		if onClick then onClick() end
-	end))
-	return card
-end
-
 local function addKeybindCard(parentPage, section, title, subtitle, orderIdx, initialKey, onKeyChosen)
 	local card = Instance.new("Frame")
 	card.LayoutOrder = orderIdx
@@ -1057,52 +954,6 @@ local function setStatus(value)
 	refreshStatusCard()
 end
 
-local chestLockSavedCollide = nil
-local chestCharacterLocked = false
-
-local function setChestCharacterLocked(locked)
-	local char = player.Character
-	local root = getRootPart()
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-
-	if locked then
-		if not chestCharacterLocked and char then
-			chestLockSavedCollide = {}
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
-					chestLockSavedCollide[part] = part.CanCollide
-					part.CanCollide = false
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
-		end
-		chestCharacterLocked = true
-		if root then
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.Anchored = true
-		end
-		if hum then
-			hum.Sit = false
-			hum.PlatformStand = false
-		end
-	else
-		chestCharacterLocked = false
-		if char and chestLockSavedCollide then
-			for part, wasCollidable in pairs(chestLockSavedCollide) do
-				if part and part.Parent and part:IsA("BasePart") then
-					part.CanCollide = (part.Name == "HumanoidRootPart") and wasCollidable or true
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
-		end
-		chestLockSavedCollide = nil
-		restoreCharacterMovementState(char)
-	end
-end
-
 local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, stateKey)
 	return addToggleCard(page, section, title, subtitle, orderIdx, runtime[stateKey], function(enabled)
 		runtime[stateKey] = enabled
@@ -1119,7 +970,7 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 			end
 		elseif stateKey == "autoDigChests" then
 			if not enabled then
-				setChestCharacterLocked(false)
+				unanchorRoot()
 			end
 		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
@@ -1205,11 +1056,6 @@ end)
 local guiKeybindCard = addKeybindCard(controlPage, controlSection, "Toggle GUI Visibility", "Press this key to hide or show the hub", 3, runtime.guiToggleKey, function(keyCode)
 	runtime.guiToggleKey = keyCode
 end)
-addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 4, function()
-	setChestCharacterLocked(false)
-	restoreCharacterMovementState(player.Character)
-	setStatus("Character movement state restored")
-end)
 
 switchTab("Main")
 
@@ -1235,8 +1081,7 @@ trackConn(closeBtn.Activated:Connect(function()
 	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoDigChests, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate, runtime.antiAFK =
 		false, false, false, false, false, false, false, false, false
 	cleanupConns()
-	setChestCharacterLocked(false)
-	restoreCharacterMovementState(player.Character)
+	unanchorRoot()
 	screenGui:Destroy()
 end))
 
@@ -1485,7 +1330,7 @@ local function moveToCFrameSafe(cf, yLift)
 	local char, root = player.Character, getRootPart()
 	if not char or not root or not cf then return false end
 
-	restoreCharacterMovementState(char)
+	if root.Anchored then root.Anchored = false end
 	local _, yRot = cf:ToEulerAnglesYXZ()
 	local targetCf = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
 
@@ -1496,8 +1341,6 @@ local function moveToCFrameSafe(cf, yLift)
 		root.CFrame = targetCf
 	end
 
-	task.wait(0.05)
-	restoreCharacterMovementState(char)
 	return true
 end
 
@@ -1660,7 +1503,7 @@ local function performAutoSell()
 		moveToCFrameSafe(returnCf, 2.5)
 	end)
 
-	restoreCharacterMovementState(player.Character)
+	unanchorRoot()
 	runtime.backpackFullSignal = false
 	if not okAction then
 		return false, "Sell error: " .. tostring(msgAction)
@@ -2263,8 +2106,7 @@ task.spawn(function()
 end)
 
 local CHEST_DIG_INTERVAL = 0.22
-local CHEST_NO_PROGRESS_TIMEOUT = 15
-local CHEST_TEMP_SKIP_SECONDS = 6
+local CHEST_NO_PROGRESS_TIMEOUT = 20
 
 local function isLiveChestPart(part)
 	if not part or not part:IsA("BasePart") or not part.Parent then return false end
@@ -2345,10 +2187,8 @@ local function getChestTypeName(part)
 					elseif liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then
 						score += 2
 					else
-						compatible = false
+						score += 1
 					end
-				elseif sig.textureId == "" then
-					compatible = false
 				end
 				if compatible then
 					if liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then score += 2 end
@@ -2418,34 +2258,29 @@ local function getCurrentIslandAnchor(pos)
 	return bestPos
 end
 
-local function findNextChestInCurrentArea(root, excluded)
+local function findNextChestInCurrentArea(root)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
 	local currentIslandPos = getCurrentIslandAnchor(root.Position)
 	if not currentIslandPos then return nil end
 	local allAnchors = getAllIslandAnchorPositions()
-	local now = os.clock()
 
 	local nearest, nearestDistance = nil, CONFIG.ISLAND_CHEST_RADIUS
 	for _, child in ipairs(sandFolder:GetDescendants()) do
-		if child:IsA("BasePart") then
-			local skipUntil = type(excluded) == "table" and excluded[child] or nil
-			local wasFailed = type(skipUntil) == "number" and now < skipUntil
-			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health") then
-				local distFromIsland = (child.Position - currentIslandPos).Magnitude
-				if distFromIsland < nearestDistance then
-					local belongsToCurrentIsland = true
-					for _, anchorPos in ipairs(allAnchors) do
-						if (child.Position - anchorPos).Magnitude < distFromIsland - 1.0 then
-							belongsToCurrentIsland = false
-							break
-						end
+		if child:IsA("BasePart") and child:FindFirstChild("Chest") and child:FindFirstChild("Health") then
+			local distFromIsland = (child.Position - currentIslandPos).Magnitude
+			if distFromIsland < nearestDistance then
+				local belongsToCurrentIsland = true
+				for _, anchorPos in ipairs(allAnchors) do
+					if (child.Position - anchorPos).Magnitude < distFromIsland - 1.0 then
+						belongsToCurrentIsland = false
+						break
 					end
-					if belongsToCurrentIsland and isLiveChestPart(child) and isChestTypeSelected(child) then
-						local playerDist = (child.Position - root.Position).Magnitude
-						if playerDist < nearestDistance then
-							nearest, nearestDistance = child, playerDist
-						end
+				end
+				if belongsToCurrentIsland and isLiveChestPart(child) and isChestTypeSelected(child) then
+					local playerDist = (child.Position - root.Position).Magnitude
+					if playerDist < nearestDistance then
+						nearest, nearestDistance = child, playerDist
 					end
 				end
 			end
@@ -2485,8 +2320,6 @@ local function stableTeleportToChest(chestPart)
 	if not char or not root or not hum or not chestPart or not chestPart.Parent then return false end
 	if hum.Health <= 0 then return false end
 
-	setChestCharacterLocked(true)
-
 	local _, yRot = root.CFrame:ToEulerAnglesYXZ()
 	local insideCf = CFrame.new(chestPart.Position) * CFrame.Angles(0, yRot, 0)
 
@@ -2498,7 +2331,7 @@ local function stableTeleportToChest(chestPart)
 
 	task.wait(0.05)
 	if not root.Parent or not char.Parent then
-		setChestCharacterLocked(false)
+		unanchorRoot()
 		return false
 	end
 
@@ -2510,24 +2343,16 @@ local function stableTeleportToChest(chestPart)
 end
 
 task.spawn(function()
-	local failedTargets = {}
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local chestLockOwner = runtime.autoDigChests and acquireRuntimeLock("chest_scan") or nil
 		if chestLockOwner then
 			runtime.chestWorkerActive = true
 			local chestPart = nil
-			local nowScan = os.clock()
 
 			local okScan, scanErr = pcall(function()
 				local root = getRootPart()
 				if root then
-					for failedPart, skipUntil in pairs(failedTargets) do
-						if not failedPart or not failedPart.Parent or not isLiveChestPart(failedPart)
-							or (type(skipUntil) == "number" and nowScan >= skipUntil) then
-							failedTargets[failedPart] = nil
-						end
-					end
-					chestPart = findNextChestInCurrentArea(root, failedTargets)
+					chestPart = findNextChestInCurrentArea(root)
 				end
 			end)
 			if not okScan then
@@ -2538,7 +2363,6 @@ task.spawn(function()
 				runtime.phase = "chest_dig"
 				local okRun, errRun = pcall(function()
 					if not stableTeleportToChest(chestPart) then
-						failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
 						return
 					end
 					setStatus("Chest Dig: " .. chestPart.Name)
@@ -2546,7 +2370,6 @@ task.spawn(function()
 					local healthObject = chestPart:FindFirstChild("Health")
 					local lastHealth = healthObject and tonumber(healthObject.Value) or 0
 					while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
-						-- Keep character anchored right inside the chest while it's alive
 						local rootNow = getRootPart()
 						if rootNow and chestPart and chestPart.Parent then
 							local _, yRot = rootNow.CFrame:ToEulerAnglesYXZ()
@@ -2578,16 +2401,12 @@ task.spawn(function()
 								lastHealth = healthNow
 								noProgressSince = os.clock()
 							elseif os.clock() - noProgressSince > CHEST_NO_PROGRESS_TIMEOUT then
-								failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
 								break
 							end
 						end
 					end
 				end)
 				if not okRun then
-					if chestPart then
-						failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
-					end
 					setStatus("Chest Dig error: " .. tostring(errRun))
 				end
 			else
@@ -2598,16 +2417,16 @@ task.spawn(function()
 				end
 			end
 
-			setChestCharacterLocked(false)
+			unanchorRoot()
 			runtime.chestWorkerActive = false
 			releaseRuntimeLock(chestLockOwner)
 			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.9)
 		else
-			setChestCharacterLocked(false)
+			unanchorRoot()
 			task.wait(0.2)
 		end
 	end
-	setChestCharacterLocked(false)
+	unanchorRoot()
 end)
 
 -- 1. Dedicated priority loop: Auto Dig
@@ -2706,8 +2525,7 @@ task.spawn(function()
 		if not okTick then
 			if runtime.lockOwner == nil then
 				runtime.busy, runtime.phase = false, "idle"
-				setChestCharacterLocked(false)
-				restoreCharacterMovementState(player.Character)
+				unanchorRoot()
 			end
 			setStatus("Error: " .. tostring(tickErr))
 		end
