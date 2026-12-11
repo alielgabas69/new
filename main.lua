@@ -3,6 +3,7 @@ local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
 local PathfindingService = game:GetService("PathfindingService")
 
 local player = Players.LocalPlayer
@@ -80,6 +81,31 @@ local function cleanupConns()
 	for _, conn in ipairs(runtime.connections) do pcall(function() conn:Disconnect() end) end
 	clearDict(runtime.connections)
 end
+
+-- Anti-AFK: send a right-click input every 10 minutes and respond to Roblox's Idled event.
+-- The Idled connection is tracked so the existing cleanup routine disconnects it.
+local function performAntiAFK()
+	if not runtime.active then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new(0, 0))
+	end)
+end
+
+if player and player.Idled then
+	trackConn(player.Idled:Connect(function()
+		performAntiAFK()
+	end))
+end
+
+task.spawn(function()
+	while runtime.active do
+		task.wait(600)
+		if runtime.active then
+			performAntiAFK()
+		end
+	end
+end)
 
 local function resetUpgradeProgress()
 	clearDict(runtime.ownedCache)
