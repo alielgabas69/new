@@ -76,6 +76,7 @@ local sessionTag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(ma
 
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
+local TIMER_WALK_DELAY_SECONDS = 20
 
 local runtime = {
 	phase = "initializing",
@@ -112,6 +113,11 @@ local runtime = {
 	ownedCache = {},
 	skippedCache = {},
 	highestBoughtPrice = {},
+	latestBoughtItem = {
+		Shovel = nil,
+		Backpack = nil,
+		Pet = nil,
+	},
 	connections = {},
 }
 
@@ -121,6 +127,9 @@ local function resetUpgradeProgress()
 	clearDict(runtime.ownedCache)
 	clearDict(runtime.skippedCache)
 	clearDict(runtime.highestBoughtPrice)
+	runtime.latestBoughtItem.Shovel = nil
+	runtime.latestBoughtItem.Backpack = nil
+	runtime.latestBoughtItem.Pet = nil
 end
 
 local function trackConnection(conn)
@@ -281,7 +290,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.16"
+titleBar.Text = "SAND AUTO HUB v6.17"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -556,12 +565,8 @@ local function getPlayerRubies()
 	return nil
 end
 
+-- Tier6Hat crate strictly costs 1500 Rubies
 local function getCrateRubyPrice()
-	local priceNode = getGuiRoot({ "PromptPurchase", "RubyPrice" })
-	local val = readNumericNode(priceNode)
-	if val ~= nil and val > 0 then
-		return val
-	end
 	return DEFAULT_CRATE_COST_RUBIES
 end
 
@@ -641,7 +646,7 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Fixed Auto Buy Crate: fires BuyCrate remote with (ReplicatedStorage.Crates.Tier6Hat, player.Name, 1)
+-- Fixed Auto Buy Crate: requires 1500 Rubies and fires BuyCrate with (ReplicatedStorage.Crates.Tier6Hat, player.Name, 1)
 local function resolveBuyCrateRemote()
 	if buyCrateRemote and buyCrateRemote.Parent then
 		return buyCrateRemote
@@ -667,8 +672,8 @@ local function performAutoBuyCrate()
 		return false, runtime.lastBuyCrateStatus
 	end
 
+	local requiredRubies = getCrateRubyPrice() -- 1500
 	local rubies = getPlayerRubies()
-	local requiredRubies = getCrateRubyPrice()
 	if rubies ~= nil and rubies < requiredRubies then
 		runtime.lastBuyCrateStatus = "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
 		return false, runtime.lastBuyCrateStatus
@@ -676,7 +681,7 @@ local function performAutoBuyCrate()
 
 	local crateInst = resolveTier6HatCrate() or TARGET_CRATE_NAME
 	local amountBefore = getTier6HatAmount()
-	runtime.lastBuyCrateStatus = "Buying Tier6Hat..."
+	runtime.lastBuyCrateStatus = "Buying Tier6Hat (1500 Rubies)..."
 	setStatus(runtime.lastBuyCrateStatus)
 
 	local ok, callErr = pcall(function()
@@ -702,7 +707,7 @@ local function performAutoBuyCrate()
 		task.wait(0.06)
 	end
 
-	runtime.lastBuyCrateStatus = "Fired BuyCrate (Tier6Hat)"
+	runtime.lastBuyCrateStatus = "Bought/Fired Tier6Hat"
 	return true, runtime.lastBuyCrateStatus
 end
 
@@ -823,7 +828,7 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
--- Always-on background walk to nearest sand block when timer hits 0:00
+-- Always-on background walk to nearest sand block when timer hits 0:00 (after waiting 20s)
 local function walkToSandBlock(aboveSandCf)
 	local char = player.Character
 	local root = getRootPart()
@@ -842,7 +847,7 @@ local function walkToSandBlock(aboveSandCf)
 		return true
 	end
 
-	setStatus("0:00 - walking to nearest sand...")
+	setStatus("Walking to nearest sand...")
 
 	local path = PathfindingService:CreatePath({
 		AgentRadius = 1.8,
@@ -940,7 +945,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- Timer watcher: detects 0:00 reliably and walks to nearest sand in background
+-- Timer watcher: detects 0:00, waits ~20 seconds, then walks to nearest sand block
 local function parseTimerSeconds(txt)
 	if type(txt) ~= "string" then return nil end
 	local cleaned = string.lower(txt):gsub("[%s]", "")
@@ -1114,7 +1119,7 @@ local function runBackgroundTimerReturn()
 
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
-		runtime.timerReturnCooldownUntil = now + 4.0
+		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
 		runtime.lastTimerSeconds = nil
 
 		local prevPhase = runtime.phase
@@ -1123,13 +1128,12 @@ local function runBackgroundTimerReturn()
 		local currentRoot = getRootPart()
 		local areaAnchorPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
 
-		local teleportWaitEnd = os.clock() + 3.0
-		while runtime.active and os.clock() < teleportWaitEnd do
-			local r = getRootPart()
-			if areaAnchorPos and r and (r.Position - areaAnchorPos).Magnitude >= 15 then
-				break
-			end
-			task.wait(0.15)
+		-- Wait ~20 seconds after 0:00 before moving to nearest sand block
+		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+		while runtime.active and os.clock() < waitEnd do
+			local rem = math.max(0, math.ceil(waitEnd - os.clock()))
+			setStatus("0:00 - waiting " .. tostring(rem) .. "s before sand walk...")
+			task.wait(0.25)
 		end
 
 		local aboveSandCf
@@ -1723,6 +1727,31 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
+local function equipLatestBoughtForCategory(category)
+	local latest = runtime.latestBoughtItem[category]
+	if not latest or type(latest.name) ~= "string" then
+		return false
+	end
+	if category == "Shovel" then
+		return equipSlotOne(latest.name)
+	end
+	return true
+end
+
+local function recordLatestBoughtItem(entry)
+	if not entry then return end
+	local cat = entry.category
+	local currentLatest = runtime.latestBoughtItem[cat]
+	if not currentLatest or entry.price >= (currentLatest.price or 0) then
+		runtime.latestBoughtItem[cat] = {
+			name = entry.name,
+			price = entry.price,
+			category = cat,
+		}
+	end
+	equipLatestBoughtForCategory(cat)
+end
+
 local function markCheaperItemsSkipped(purchasedEntry)
 	local currentMax = runtime.highestBoughtPrice[purchasedEntry.category] or 0
 	if purchasedEntry.price > currentMax then
@@ -1750,6 +1779,7 @@ local function isItemOwnedOrSkipped(entry)
 
 	if entry.category == "Shovel" and hasToolInInventory(entry.name) then
 		runtime.ownedCache[key] = true
+		recordLatestBoughtItem(entry)
 		markCheaperItemsSkipped(entry)
 		return true
 	end
@@ -1757,6 +1787,7 @@ local function isItemOwnedOrSkipped(entry)
 	local serverOwned = queryRemoteOwnership(entry.name)
 	if serverOwned == true then
 		runtime.ownedCache[key] = true
+		recordLatestBoughtItem(entry)
 		markCheaperItemsSkipped(entry)
 		return true
 	end
@@ -1780,6 +1811,13 @@ local function tryUpgradeSmart()
 	end
 
 	checkIfRebirthOccurred()
+
+	-- Always keep latest bought Shovel / Backpack / Pet equipped for enabled categories
+	for _, cat in ipairs({ "Shovel", "Backpack", "Pet" }) do
+		if runtime.upgradeCategories[cat] == true then
+			equipLatestBoughtForCategory(cat)
+		end
+	end
 
 	if #ALL_UPGRADE_CANDIDATES == 0 then
 		ALL_UPGRADE_CANDIDATES = buildUpgradeCandidates()
@@ -1805,6 +1843,10 @@ local function tryUpgradeSmart()
 	end
 
 	if not chosenEntry then
+		local latestShovel = runtime.upgradeCategories.Shovel and runtime.latestBoughtItem.Shovel
+		if latestShovel then
+			return false, "Latest " .. latestShovel.name .. " (" .. tostring(math.floor(coins)) .. ")"
+		end
 		return false, "No affordable upgrade (" .. tostring(math.floor(coins)) .. ")"
 	end
 
@@ -1826,6 +1868,7 @@ local function tryUpgradeSmart()
 
 		if confirmed == true or coinsSpent or gotTool then
 			runtime.ownedCache[string.lower(chosenEntry.name)] = true
+			recordLatestBoughtItem(chosenEntry)
 			markCheaperItemsSkipped(chosenEntry)
 			if chosenEntry.category == "Shovel" then
 				equipSlotOne(chosenEntry.name)
@@ -1838,7 +1881,7 @@ local function tryUpgradeSmart()
 	return false, "Upgrade not confirmed"
 end
 
--- Auto Rebirth: fires immediately when coins can afford rebirth
+-- Auto Rebirth: fires immediately when coins can afford rebirth and resets bought items
 local function tryRebirth(coins)
 	if not rebirthRemote then
 		return false, "Rebirth remote missing"
@@ -1878,7 +1921,7 @@ local function tryRebirth(coins)
 			closeGiveRewardPopup()
 			equipSlotOne()
 			runtime.digCooldownUntil = 0
-			return true, "Rebirthed immediately"
+			return true, "Rebirthed (items reset)"
 		end
 
 		return false, "Rebirth not confirmed"
@@ -1887,7 +1930,7 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
--- Always-on background watcher for 0:00 timer & nearest sand block walk (no toggle needed)
+-- Always-on background watcher for 0:00 timer, 20s wait, & nearest sand block walk
 task.spawn(function()
 	updateSavedDigPosition()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
