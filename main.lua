@@ -174,6 +174,24 @@ local function activateGuiControl(node)
 	return true
 end
 
+local function closeGiveRewardPopup()
+	for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
+		local popups = rootGui and rootGui:FindFirstChild("Popups")
+		local giveReward = popups and popups:FindFirstChild("GiveReward")
+		if giveReward then
+			local closeBtnCtrl = giveReward:FindFirstChild("Close") or giveReward:FindFirstChild("Close", true)
+			if closeBtnCtrl then activateGuiControl(closeBtnCtrl) end
+			if giveReward:IsA("GuiObject") then giveReward.Visible = false end
+		end
+	end
+	local giveReward = getGuiRoot({ "Popups", "GiveReward" })
+	if giveReward then
+		local closeCtrl = giveReward:FindFirstChild("Close", true)
+		if closeCtrl then activateGuiControl(closeCtrl) end
+		if giveReward:IsA("GuiObject") then giveReward.Visible = false end
+	end
+end
+
 -- UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI_" .. runtime.tag
@@ -195,7 +213,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.23"
+titleBar.Text = "SAND AUTO HUB v6.24"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -865,22 +883,53 @@ local function performAutoDig()
 	end)
 end
 
+local function isBackpackLikeTool(tool)
+	if not tool or not tool:IsA("Tool") then return false end
+	local n = string.lower(tool.Name)
+	for _, kw in ipairs({
+		"bag", "canister", "fanny pack", "bucket", "cage", "case", "chest",
+		"preserver", "safe", "popcorn", "present", "rubix", "shield", "rock",
+		"storage", "vault", "backpack"
+	}) do
+		if string.find(n, kw, 1, true) then return true end
+	end
+	return false
+end
+
+local function findShovelOrDigTool(container, preferredName)
+	if not container then return nil end
+	if preferredName and type(preferredName) == "string" then
+		local exact = container:FindFirstChild(preferredName)
+		if exact and exact:IsA("Tool") then return exact end
+		local pl = string.lower(preferredName)
+		for _, c in ipairs(container:GetChildren()) do
+			if c:IsA("Tool") and string.lower(c.Name) == pl then return c end
+		end
+	end
+	for _, c in ipairs(container:GetChildren()) do
+		if c:IsA("Tool") and not isBackpackLikeTool(c) and c:FindFirstChild("RemoteClick", true) then
+			return c
+		end
+	end
+	for _, c in ipairs(container:GetChildren()) do
+		if c:IsA("Tool") and not isBackpackLikeTool(c) then
+			return c
+		end
+	end
+	return nil
+end
+
 local function equipSlotOne(itemName)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local backpack = player:FindFirstChildOfClass("Backpack")
 	if hum and backpack then
-		if itemName and char:FindFirstChild(itemName) then return true end
-		local tool = itemName and backpack:FindFirstChild(itemName)
-		if not tool and itemName then
-			local tl = string.lower(itemName)
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") and string.lower(c.Name) == tl then tool = c; break end
-			end
-		end
+		local desiredName = itemName or (runtime.latestBoughtItem.Shovel and runtime.latestBoughtItem.Shovel.name)
+		if desiredName and char:FindFirstChild(desiredName) then return true end
+		local tool = findShovelOrDigTool(backpack, desiredName)
 		if not tool then
 			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") then tool = c; break end
+				if c:IsA("Tool") and not isBackpackLikeTool(c) then tool = c; break end
 			end
 		end
 		if tool then
@@ -905,23 +954,20 @@ local function equipAnyAvailableToolAfterRebirth()
 		local char = player.Character
 		local backpack = player:FindFirstChildOfClass("Backpack")
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local preferredName = runtime.latestBoughtItem.Shovel and runtime.latestBoughtItem.Shovel.name
 
-		if char then
-			for _, c in ipairs(char:GetChildren()) do
-				if c:IsA("Tool") then return true end
-			end
-		end
+		local equippedInChar = char and findShovelOrDigTool(char, preferredName)
+		if equippedInChar then return true end
 
 		if hum and backpack then
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") then
-					pcall(function() hum:EquipTool(c) end)
-					if char and char:FindFirstChild(c.Name) then return true end
-				end
+			local tool = findShovelOrDigTool(backpack, preferredName)
+			if tool then
+				pcall(function() hum:EquipTool(tool) end)
+				if char and char:FindFirstChild(tool.Name) then return true end
 			end
 		end
 
-		equipSlotOne()
+		equipSlotOne(preferredName)
 		task.wait(0.15)
 	end
 	return false
@@ -931,6 +977,7 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
+		if isBackpackLikeTool(child) then return end
 		if runtime.autoUpgrade or runtime.autoRebirth then
 			local latestShovel = runtime.latestBoughtItem.Shovel
 			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
@@ -1216,13 +1263,9 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local giveReward = getGuiRoot({ "Popups", "GiveReward" })
-			if giveReward then
-				local closeCtrl = giveReward:FindFirstChild("Close", true)
-				if closeCtrl then activateGuiControl(closeCtrl) end
-				if giveReward:IsA("GuiObject") then giveReward.Visible = false end
-			end
+			closeGiveRewardPopup()
 			equipAnyAvailableToolAfterRebirth()
+			closeGiveRewardPopup()
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
@@ -1277,7 +1320,7 @@ task.spawn(function()
 	end
 end)
 
--- 2. Secondary loop: Auto Sell -> Auto Upgrade -> Auto Rebirth -> Auto Buy Crate -> Auto Open Crate
+-- 2. Secondary loop: Auto Rebirth -> Auto Sell -> Auto Upgrade -> Auto Buy Crate -> Auto Open Crate
 task.spawn(function()
 	resetUpgradeProgressIfRebirthed()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
@@ -1286,6 +1329,17 @@ task.spawn(function()
 			if not getRootPart() then setStatus("Waiting for character..."); return end
 			resetUpgradeProgressIfRebirthed()
 
+			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
+				local coins, needed = getPlayerCoins(), getRebirthCost()
+				if coins ~= nil and needed ~= nil and coins >= needed then
+					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb) runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15) end)
+					return
+				elseif coins == nil then
+					setStatus("Cannot read coins")
+					runtime.rebirthCooldownUntil = os.clock() + 1.0
+				end
+			end
+
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil and isBackpackFull() then
 				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 0.4 end)
 				return
@@ -1293,16 +1347,6 @@ task.spawn(function()
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
 				runLockedPhase("upgrade", tryUpgradeSmart, function(up) runtime.upgradeCooldownUntil = os.clock() + (up and 0.2 or 0.5) end)
-			end
-
-			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
-				local coins, needed = getPlayerCoins(), getRebirthCost()
-				if coins ~= nil and needed ~= nil and coins >= needed then
-					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb) runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15) end)
-				elseif coins == nil then
-					setStatus("Cannot read coins")
-					runtime.rebirthCooldownUntil = os.clock() + 1.0
-				end
 			end
 
 			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
