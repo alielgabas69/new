@@ -49,7 +49,6 @@ local runtime = {
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
-	nextTargetMinPrice = { Shovel = 0, Backpack = 0, Pet = 0 },
 	sandPartCache = nil, sandPartCacheAt = 0,
 	latestBoughtItem = { Shovel = nil, Backpack = nil, Pet = nil },
 	equippedLatestForCategory = { Shovel = false, Backpack = false, Pet = false },
@@ -113,7 +112,6 @@ local function resetUpgradeProgress()
 	clearDict(runtime.ownershipQueryCache)
 	clearDict(runtime.skippedCache)
 	clearDict(runtime.highestBoughtPrice)
-	for k in pairs(runtime.nextTargetMinPrice) do runtime.nextTargetMinPrice[k] = 0 end
 	for k in pairs(runtime.latestBoughtItem) do runtime.latestBoughtItem[k] = nil end
 	for k in pairs(runtime.equippedLatestForCategory) do runtime.equippedLatestForCategory[k] = false end
 end
@@ -1228,60 +1226,6 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
-local function tryEquipNonToolItem(category, itemName)
-	if type(itemName) ~= "string" or itemName == "" then return false end
-	local targetLow = string.lower(itemName)
-	if eventsFolder then
-		for _, child in ipairs(eventsFolder:GetChildren()) do
-			if (child:IsA("RemoteEvent") or child:IsA("RemoteFunction")) then
-				local nLow = string.lower(child.Name)
-				if string.find(nLow, "equip", 1, true) and (string.find(nLow, string.lower(category), 1, true) or not string.find(nLow, "crate", 1, true)) then
-					pcall(function()
-						if child:IsA("RemoteEvent") then child:FireServer(itemName)
-						else child:InvokeServer(itemName) end
-					end)
-				end
-			end
-		end
-	end
-	for _, rg in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
-		if rg then
-			for _, desc in ipairs(rg:GetDescendants()) do
-				if desc:IsA("GuiButton") then
-					local dLow = string.lower(desc.Name)
-					local pLow = desc.Parent and string.lower(desc.Parent.Name) or ""
-					if dLow == "equip" and (string.find(pLow, targetLow, 1, true) or (desc.Parent and desc.Parent.Parent and string.find(string.lower(desc.Parent.Parent.Name), targetLow, 1, true))) then
-						activateGuiControl(desc)
-						return true
-					end
-				end
-			end
-		end
-	end
-	return false
-end
-
-local function equipPurchasedItem(entry)
-	if not entry or type(entry.name) ~= "string" then return false end
-	if entry.category == "Shovel" then
-		local char = player.Character
-		if char and char:FindFirstChild(entry.name) then
-			runtime.equippedLatestForCategory.Shovel = true
-			return true
-		end
-		equipSlotOne(entry.name)
-		char = player.Character
-		if char and char:FindFirstChild(entry.name) then
-			runtime.equippedLatestForCategory.Shovel = true
-			return true
-		end
-		return false
-	end
-	tryEquipNonToolItem(entry.category, entry.name)
-	runtime.equippedLatestForCategory[entry.category] = true
-	return true
-end
-
 local function ensureLatestBoughtEquippedOnce(category)
 	local latest = runtime.latestBoughtItem[category]
 	if not latest or type(latest.name) ~= "string" then return false end
@@ -1292,18 +1236,18 @@ local function ensureLatestBoughtEquippedOnce(category)
 			return true
 		end
 		if runtime.equippedLatestForCategory.Shovel then return true end
+		if char and char:FindFirstChildOfClass("Tool") then
+			runtime.equippedLatestForCategory.Shovel = true
+			return true
+		end
 		equipSlotOne(latest.name)
-		char = player.Character
 		if char and char:FindFirstChild(latest.name) then
 			runtime.equippedLatestForCategory.Shovel = true
 			return true
 		end
 		return false
 	end
-	if not runtime.equippedLatestForCategory[category] then
-		tryEquipNonToolItem(category, latest.name)
-		runtime.equippedLatestForCategory[category] = true
-	end
+	runtime.equippedLatestForCategory[category] = true
 	return true
 end
 
@@ -1316,14 +1260,7 @@ local function markPurchasedItem(entry, isNewPurchase)
 	elseif isNewPurchase and string.lower(entry.name) == string.lower(currentLatest.name) then
 		runtime.equippedLatestForCategory[cat] = false
 	end
-
-	if isNewPurchase then
-		-- Step to the next more expensive tier after the item just purchased.
-		runtime.nextTargetMinPrice[cat] = math.max(runtime.nextTargetMinPrice[cat] or 0, entry.price)
-		equipPurchasedItem(entry)
-	else
-		ensureLatestBoughtEquippedOnce(cat)
-	end
+	ensureLatestBoughtEquippedOnce(cat)
 
 	local maxPrice = math.max(runtime.highestBoughtPrice[cat] or 0, entry.price)
 	runtime.highestBoughtPrice[cat] = maxPrice
@@ -1362,33 +1299,14 @@ local function tryUpgradeSmart()
 	local coins = getPlayerCoins()
 	if coins == nil then return false, "Cannot read coins" end
 
-	-- First look for the next item strictly more expensive than the latest bought item in its category.
 	local chosen
-	for i = #ALL_UPGRADE_CANDIDATES, 1, -1 do
-		local entry = ALL_UPGRADE_CANDIDATES[i]
+	for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
 		if not runtime.active or not runtime.autoUpgrade then return false, "Stopped" end
-		local minNext = runtime.nextTargetMinPrice[entry.category] or 0
-		if runtime.upgradeCategories[entry.category]
-			and minNext > 0
-			and entry.price > minNext
-			and entry.price <= coins
-			and not isItemOwnedOrSkipped(entry) then
+		if runtime.upgradeCategories[entry.category] and entry.price <= coins and not isItemOwnedOrSkipped(entry) then
 			chosen = entry
 			break
 		end
 	end
-
-	-- Fallback to highest affordable unowned item when no post-purchase tier is active yet.
-	if not chosen then
-		for _, entry in ipairs(ALL_UPGRADE_CANDIDATES) do
-			if not runtime.active or not runtime.autoUpgrade then return false, "Stopped" end
-			if runtime.upgradeCategories[entry.category] and entry.price <= coins and not isItemOwnedOrSkipped(entry) then
-				chosen = entry
-				break
-			end
-		end
-	end
-
 	if not chosen then
 		local latestShovel = runtime.upgradeCategories.Shovel and runtime.latestBoughtItem.Shovel
 		return false, (latestShovel and ("Latest " .. latestShovel.name .. " ") or "No affordable upgrade ") .. "(" .. tostring(math.floor(coins)) .. ")"
@@ -1407,10 +1325,10 @@ local function tryUpgradeSmart()
 			runtime.ownedCache[string.lower(chosen.name)] = true
 			markPurchasedItem(chosen, true)
 			if chosen.category == "Shovel" then
-				equipPurchasedItem(chosen)
+				ensureLatestBoughtEquippedOnce("Shovel")
 				runtime.digCooldownUntil = 0
 			end
-			return true, "Upgraded & equipped: " .. chosen.name
+			return true, "Upgraded: " .. chosen.name
 		end
 	end
 	return false, "Upgrade not confirmed"
