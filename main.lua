@@ -42,7 +42,7 @@ local runtime = {
 	upgradeCategories = { Shovel = true, Backpack = true, Pet = true },
 	autoDig = false, autoRebirth = false, autoBuyCrate = false, autoOpenCrate = false,
 	lastBuyCrateStatus = nil, capturedOpenArgs = nil, backpackFullSignal = false, busy = false,
-	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0,
+	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
@@ -926,6 +926,8 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
+local reEquipDigToolAfterRebirth
+
 local digRayParams = RaycastParams.new()
 digRayParams.FilterType = Enum.RaycastFilterType.Exclude
 digRayParams.IgnoreWater = true
@@ -940,7 +942,20 @@ local function performAutoDig()
 			if remoteClick then break end
 		end
 	end
-	if not remoteClick then return false, "Equip a shovel/drill" end
+	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
+		runtime.digToolEquipRetryUntil = os.clock() + 3.0
+		reEquipDigToolAfterRebirth(4.0)
+		char = player.Character
+		root = getRootPart()
+		if not char or not root then return false, "No character" end
+		for _, c in ipairs(char:GetChildren()) do
+			if c:IsA("Tool") then
+				remoteClick = c:FindFirstChild("RemoteClick", true)
+				if remoteClick then break end
+			end
+		end
+	end
+	if not remoteClick then return false, "Waiting for shovel/drill" end
 
 	digRayParams.FilterDescendantsInstances = { char }
 	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
@@ -1002,43 +1017,55 @@ local function equipSlotOne(itemName)
 	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
-local function reEquipDigToolAfterRebirth()
-	local deadline = os.clock() + 1.2
+reEquipDigToolAfterRebirth = function(maxWait)
+	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
+	local lastAttemptAt = 0
+
 	while runtime.active and os.clock() < deadline do
 		local char = player.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
-		if char and char:FindFirstChildOfClass("Tool") then
-			return true
-		end
-		if hum and backpack then
-			local candidate
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
-					candidate = c
-					break
-				end
-			end
-			if not candidate then
-				for _, c in ipairs(backpack:GetChildren()) do
-					if c:IsA("Tool") then
-						local ln = string.lower(c.Name)
-						if not (string.find(ln, "bag", 1, true) or string.find(ln, "canister", 1, true) or string.find(ln, "pack", 1, true) or string.find(ln, "storage", 1, true) or string.find(ln, "vault", 1, true) or string.find(ln, "safe", 1, true) or string.find(ln, "bucket", 1, true) or string.find(ln, "crate", 1, true)) then
-							candidate = c
-							break
-						end
-					end
-				end
-			end
-			if candidate then
-				pcall(function() hum:EquipTool(candidate) end)
-				if char and char:FindFirstChild(candidate.Name) then
+
+		-- Only a tool with RemoteClick is considered a usable digging tool.
+		if char then
+			for _, equipped in ipairs(char:GetChildren()) do
+				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then
 					return true
 				end
 			end
 		end
+
+		if char and hum and backpack then
+			local candidate
+			for _, item in ipairs(backpack:GetChildren()) do
+				if item:IsA("Tool") and item:FindFirstChild("RemoteClick", true) then
+					candidate = item
+					break
+				end
+			end
+
+			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
+				lastAttemptAt = os.clock()
+				pcall(function()
+					hum:EquipTool(candidate)
+				end)
+
+				-- EquipTool and replication are asynchronous; wait for this exact tool.
+				local equipEnd = math.min(deadline, os.clock() + 1.0)
+				while runtime.active and os.clock() < equipEnd do
+					local currentChar = player.Character
+					if currentChar and candidate.Parent == currentChar
+						and candidate:FindFirstChild("RemoteClick", true) then
+						return true
+					end
+					task.wait(0.08)
+				end
+			end
+		end
+
 		task.wait(0.15)
 	end
+
 	return false
 end
 
@@ -1348,7 +1375,8 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			reEquipDigToolAfterRebirth()
+			local equipped = reEquipDigToolAfterRebirth(12.0)
+			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 1.0)
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
