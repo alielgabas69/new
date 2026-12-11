@@ -3,6 +3,7 @@ local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
 local PathfindingService = game:GetService("PathfindingService")
 
 local player = Players.LocalPlayer
@@ -41,11 +42,12 @@ local runtime = {
 	upgradeCategories = { Shovel = true, Backpack = true, Pet = true },
 	autoDig = false, autoRebirth = false, autoBuyCrate = false, autoOpenCrate = false,
 	lastBuyCrateStatus = nil, capturedOpenArgs = nil, backpackFullSignal = false, busy = false,
-	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0,
+	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
-	ownedCache = {}, skippedCache = {}, highestBoughtPrice = {},
+	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
+	sandPartCache = nil, sandPartCacheAt = 0,
 	latestBoughtItem = { Shovel = nil, Backpack = nil, Pet = nil },
 	equippedLatestForCategory = { Shovel = false, Backpack = false, Pet = false },
 	connections = {},
@@ -80,8 +82,34 @@ local function cleanupConns()
 	clearDict(runtime.connections)
 end
 
+-- Anti-AFK: send a right-click input every 10 minutes and respond to Roblox's Idled event.
+-- The Idled connection is tracked so the existing cleanup routine disconnects it.
+local function performAntiAFK()
+	if not runtime.active then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new(0, 0))
+	end)
+end
+
+if player and player.Idled then
+	trackConn(player.Idled:Connect(function()
+		performAntiAFK()
+	end))
+end
+
+task.spawn(function()
+	while runtime.active do
+		task.wait(600)
+		if runtime.active then
+			performAntiAFK()
+		end
+	end
+end)
+
 local function resetUpgradeProgress()
 	clearDict(runtime.ownedCache)
+	clearDict(runtime.ownershipQueryCache)
 	clearDict(runtime.skippedCache)
 	clearDict(runtime.highestBoughtPrice)
 	for k in pairs(runtime.latestBoughtItem) do runtime.latestBoughtItem[k] = nil end
@@ -758,8 +786,20 @@ local function readCurrentTimerSeconds()
 	return best
 end
 
-local function findAboveNearestSandBlock(currentPos)
-	if not currentPos then return nil end
+local function getSandBlockParts()
+	-- Rebuild at most every 2 seconds; discard removed parts while using the cache.
+	local now = os.clock()
+	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
+		local valid = {}
+		for _, part in ipairs(runtime.sandPartCache) do
+			if part and part.Parent and part:IsA("BasePart") then
+				table.insert(valid, part)
+			end
+		end
+		runtime.sandPartCache = valid
+		return valid
+	end
+
 	local parts = {}
 	local folder = workspace:FindFirstChild("SandBlocks")
 	if folder then
@@ -774,10 +814,20 @@ local function findAboveNearestSandBlock(currentPos)
 			end
 		end
 	end
+	runtime.sandPartCache = parts
+	runtime.sandPartCacheAt = now
+	return parts
+end
+
+local function findAboveNearestSandBlock(currentPos)
+	if not currentPos then return nil end
+	local parts = getSandBlockParts()
 	local nearest, bestDist = nil, math.huge
 	for _, p in ipairs(parts) do
-		local dist = (p.Position - currentPos).Magnitude
-		if dist < bestDist then bestDist, nearest = dist, p end
+		if p and p.Parent then
+			local dist = (p.Position - currentPos).Magnitude
+			if dist < bestDist then bestDist, nearest = dist, p end
+		end
 	end
 	if not nearest then return nil end
 	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
@@ -814,7 +864,7 @@ local function runBackgroundTimerReturn()
 		local searchEnd = os.clock() + 10.0
 		while runtime.active and os.clock() < searchEnd do
 			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(r and r.Position)
+			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
 			if aboveSandCf then break end
 			task.wait(0.25)
 		end
@@ -850,7 +900,7 @@ local function performAutoSell()
 		end)
 	end
 	fireSell()
-	task.wait(0.08)
+	task.wait(0.15)
 	local coinsAfter = getPlayerCoins()
 	if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackFull() then
 		runtime.backpackFullSignal = false
@@ -866,7 +916,7 @@ local function performAutoSell()
 	local sellEnd = os.clock() + 1.5
 	while runtime.active and runtime.autoSell and os.clock() < sellEnd do
 		fireSell()
-		task.wait(0.08)
+		task.wait(0.2)
 		local cNow = getPlayerCoins()
 		if not isBackpackFull() or (coinsBefore ~= nil and cNow ~= nil and cNow > coinsBefore) then break end
 	end
@@ -875,6 +925,8 @@ local function performAutoSell()
 	runtime.backpackFullSignal = false
 	return true, "Sold & returned"
 end
+
+local reEquipDigToolAfterRebirth
 
 local digRayParams = RaycastParams.new()
 digRayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -890,7 +942,20 @@ local function performAutoDig()
 			if remoteClick then break end
 		end
 	end
-	if not remoteClick then return false, "Equip a shovel/drill" end
+	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
+		runtime.digToolEquipRetryUntil = os.clock() + 3.0
+		reEquipDigToolAfterRebirth(4.0)
+		char = player.Character
+		root = getRootPart()
+		if not char or not root then return false, "No character" end
+		for _, c in ipairs(char:GetChildren()) do
+			if c:IsA("Tool") then
+				remoteClick = c:FindFirstChild("RemoteClick", true)
+				if remoteClick then break end
+			end
+		end
+	end
+	if not remoteClick then return false, "Waiting for shovel/drill" end
 
 	digRayParams.FilterDescendantsInstances = { char }
 	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
@@ -952,43 +1017,55 @@ local function equipSlotOne(itemName)
 	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
-local function reEquipDigToolAfterRebirth()
-	local deadline = os.clock() + 1.2
+reEquipDigToolAfterRebirth = function(maxWait)
+	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
+	local lastAttemptAt = 0
+
 	while runtime.active and os.clock() < deadline do
 		local char = player.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
-		if char and char:FindFirstChildOfClass("Tool") then
-			return true
-		end
-		if hum and backpack then
-			local candidate
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
-					candidate = c
-					break
-				end
-			end
-			if not candidate then
-				for _, c in ipairs(backpack:GetChildren()) do
-					if c:IsA("Tool") then
-						local ln = string.lower(c.Name)
-						if not (string.find(ln, "bag", 1, true) or string.find(ln, "canister", 1, true) or string.find(ln, "pack", 1, true) or string.find(ln, "storage", 1, true) or string.find(ln, "vault", 1, true) or string.find(ln, "safe", 1, true) or string.find(ln, "bucket", 1, true) or string.find(ln, "crate", 1, true)) then
-							candidate = c
-							break
-						end
-					end
-				end
-			end
-			if candidate then
-				pcall(function() hum:EquipTool(candidate) end)
-				if char and char:FindFirstChild(candidate.Name) then
+
+		-- Only a tool with RemoteClick is considered a usable digging tool.
+		if char then
+			for _, equipped in ipairs(char:GetChildren()) do
+				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then
 					return true
 				end
 			end
 		end
+
+		if char and hum and backpack then
+			local candidate
+			for _, item in ipairs(backpack:GetChildren()) do
+				if item:IsA("Tool") and item:FindFirstChild("RemoteClick", true) then
+					candidate = item
+					break
+				end
+			end
+
+			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
+				lastAttemptAt = os.clock()
+				pcall(function()
+					hum:EquipTool(candidate)
+				end)
+
+				-- EquipTool and replication are asynchronous; wait for this exact tool.
+				local equipEnd = math.min(deadline, os.clock() + 1.0)
+				while runtime.active and os.clock() < equipEnd do
+					local currentChar = player.Character
+					if currentChar and candidate.Parent == currentChar
+						and candidate:FindFirstChild("RemoteClick", true) then
+						return true
+					end
+					task.wait(0.08)
+				end
+			end
+		end
+
 		task.wait(0.15)
 	end
+
 	return false
 end
 
@@ -1158,8 +1235,19 @@ end
 
 local function queryRemoteOwnership(itemName)
 	if not checkIfOwnedRemote or not checkIfOwnedRemote:IsA("RemoteFunction") then return nil end
+	local key = string.lower(itemName)
+	local now = os.clock()
+	local cached = runtime.ownershipQueryCache[key]
+	if cached and now - cached.time < 8.0 then
+		return cached.value
+	end
+
 	local ok, res = pcall(function() return checkIfOwnedRemote:InvokeServer(itemName) end)
-	return (ok and type(res) == "boolean") and res or nil
+	if ok and type(res) == "boolean" then
+		runtime.ownershipQueryCache[key] = { value = res, time = now }
+		return res
+	end
+	return nil
 end
 
 local function ensureLatestBoughtEquippedOnce(category)
@@ -1256,6 +1344,8 @@ local function tryUpgradeSmart()
 	if ok then
 		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
+		-- A previous "not owned" answer must not hide the result of this purchase.
+		runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
 		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
 			runtime.ownedCache[string.lower(chosen.name)] = true
 			markPurchasedItem(chosen, true)
@@ -1285,7 +1375,8 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			reEquipDigToolAfterRebirth()
+			local equipped = reEquipDigToolAfterRebirth(12.0)
+			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 1.0)
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
@@ -1325,7 +1416,7 @@ task.spawn(function()
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 						setStatus("Digging under you")
 					end
-					runtime.digCooldownUntil = now + 0.16
+					runtime.digCooldownUntil = now + 0.25
 				else
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 						setStatus("Dig: " .. tostring(digErr))
