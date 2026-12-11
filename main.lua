@@ -1807,7 +1807,12 @@ local function hookBackpackInstantEquip(backpack)
 				if hum then pcall(function() hum:EquipTool(child) end) end
 			end
 			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) then
-				runtime.equippedLatestForCategory.Shovel = true
+				task.defer(function()
+					local currentChar = player.Character
+					local equippedNow = currentChar and currentChar:FindFirstChild(child.Name) == child
+						and child:IsA("Tool") and child:FindFirstChild("RemoteClick", true) ~= nil
+					runtime.equippedLatestForCategory.Shovel = equippedNow and true or false
+				end)
 			end
 			runtime.digCooldownUntil = 0
 		end
@@ -2055,17 +2060,34 @@ local function tryUpgradeSmart()
 		elseif checkoutRemote:IsA("RemoteFunction") then checkoutRemote:InvokeServer(chosen.name) end
 	end)
 	if ok then
-		task.wait(0.25)
+		-- Wait for the server to replicate the purchased shovel into the Backpack.
+		local confirmDeadline = os.clock() + (chosen.category == "Shovel" and 4.0 or 1.0)
+		local owned = false
+		repeat
+			runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
+			local inventoryHasItem = chosen.category == "Shovel" and hasToolInInventory(chosen.name)
+			local remoteSaysOwned = queryRemoteOwnership(chosen.name) == true
+			owned = inventoryHasItem or remoteSaysOwned
+			if owned then break end
+			task.wait(0.2)
+		until not runtime.active or os.clock() >= confirmDeadline
+
 		local coinsAfter = getPlayerCoins()
-		runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
-		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
+		-- A coin decrease alone is not proof that a shovel was granted.
+		local purchaseConfirmed = (chosen.category == "Shovel" and owned)
+			or (chosen.category ~= "Shovel" and (owned or (coinsAfter ~= nil and coinsAfter < coins)))
+		if purchaseConfirmed then
 			runtime.ownedCache[string.lower(chosen.name)] = true
 			markPurchasedItem(chosen, true)
 			if chosen.category == "Shovel" then
-				ensureLatestBoughtEquippedOnce("Shovel")
+				local equipped = equipSlotOne(chosen.name)
+				runtime.equippedLatestForCategory.Shovel = equipped
 				runtime.digCooldownUntil = 0
+				if not equipped then
+					return false, "Purchased " .. chosen.name .. " but equip not verified"
+				end
 			end
-			return true, "Upgraded: " .. chosen.name
+			return true, chosen.category == "Shovel" and ("Purchased & equipped: " .. chosen.name) or ("Upgraded: " .. chosen.name)
 		end
 	end
 	return false, "Upgrade not confirmed"
