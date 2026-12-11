@@ -991,7 +991,7 @@ local statusDetailsLabel = Instance.new("TextLabel")
 statusDetailsLabel.Size = UDim2.new(1, -24, 0, 72)
 statusDetailsLabel.Position = UDim2.fromOffset(14, 31)
 statusDetailsLabel.BackgroundTransparency = 1
-statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nLatest Shovel: Default"
+statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nCurrent Shovel: Not equipped"
 statusDetailsLabel.TextColor3 = THEME.TextSecondary
 statusDetailsLabel.Font = Enum.Font.Gotham
 statusDetailsLabel.TextSize = 12
@@ -1014,21 +1014,34 @@ local function refreshStatusCard()
 	local rubies = getPlayerRubies()
 	local coinsStr = coins and tostring(math.floor(coins)) or "--"
 	local rubiesStr = rubies and tostring(math.floor(rubies)) or "--"
-	local latestShovel = runtime.latestBoughtItem.Shovel and runtime.latestBoughtItem.Shovel.name or "Default"
+	-- Show the shovel that is actually equipped, not merely the last one purchased.
+	local currentShovel = "Not equipped"
+	local character = player.Character
+	if character then
+		for _, child in ipairs(character:GetChildren()) do
+			if child:IsA("Tool") and child:FindFirstChild("RemoteClick", true) then
+				currentShovel = child.Name
+				break
+			end
+		end
+	end
 
 	statusDetailsLabel.Text = string.format(
-		"State: %s\nCrates bought: %d  |  Opened: %d\nCoins: %s  |  Rubies: %s\nLatest Shovel: %s",
+		"State: %s\nCrates bought: %d  |  Opened: %d\nCoins: %s  |  Rubies: %s\nCurrent Shovel: %s",
 		tostring(runtime.statusText),
 		runtime.cratesBoughtCount,
 		runtime.cratesOpenedCount,
 		coinsStr,
 		rubiesStr,
-		latestShovel
+		currentShovel
 	)
 end
 
 local function setStatus(value)
-	runtime.statusText = tostring(value)
+	value = tostring(value)
+	-- Avoid needlessly refreshing the State line when the status has not changed.
+	if runtime.statusText == value then return end
+	runtime.statusText = value
 	refreshStatusCard()
 end
 
@@ -2050,8 +2063,7 @@ local function tryUpgradeSmart()
 		end
 	end
 	if not chosen then
-		local latestShovel = runtime.upgradeCategories.Shovel and runtime.latestBoughtItem.Shovel
-		return false, (latestShovel and ("Latest " .. latestShovel.name .. " ") or "No affordable upgrade ") .. "(" .. tostring(math.floor(coins)) .. ")"
+		return false, "No affordable upgrades (" .. tostring(math.floor(coins)) .. " coins)"
 	end
 
 	setStatus("Upgrading (" .. chosen.category .. "): " .. chosen.name)
