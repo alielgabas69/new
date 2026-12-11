@@ -33,7 +33,7 @@ end)()
 
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
-local TIMER_WALK_DELAY_SECONDS = 20
+local TIMER_PAUSE_LEAD_SECONDS = 5
 local ANTI_AFK_INTERVAL_SECONDS = 600
 
 local runtime = {
@@ -46,7 +46,7 @@ local runtime = {
 	lastBuyCrateStatus = nil, capturedOpenArgs = nil, backpackFullSignal = false, busy = false,
 	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
-	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
+	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil, timerPause = false,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
 	sandPartCache = nil, sandPartCacheAt = 0,
@@ -85,7 +85,7 @@ local function cleanupConns()
 end
 
 local function performAntiAFK()
-	if not runtime.active or not runtime.antiAfk then return end
+	if not runtime.active or not runtime.antiAfk or runtime.timerPause then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new(0, 0))
@@ -101,7 +101,7 @@ end
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime do
 		task.wait(ANTI_AFK_INTERVAL_SECONDS)
-		if runtime.active and _G.SandHubRuntime == runtime and runtime.antiAfk then
+		if runtime.active and _G.SandHubRuntime == runtime and runtime.antiAfk and not runtime.timerPause then
 			performAntiAFK()
 		end
 	end
@@ -797,7 +797,11 @@ local function runBackgroundTimerReturn()
 	if secs ~= nil and secs > 0 then
 		runtime.lastTimerSeconds = secs
 		runtime.timerTriggeredThisCycle = false
-		if runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
+		if secs <= TIMER_PAUSE_LEAD_SECONDS then
+			runtime.timerPause = true
+			setStatus("Timer ending - pausing automation...")
+		end
+		if not runtime.timerPause and runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
 			local r = getRootPart()
 			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
 		end
@@ -807,15 +811,29 @@ local function runBackgroundTimerReturn()
 	local hitZero = (secs ~= nil and secs <= 0) or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
-		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
+		runtime.timerReturnCooldownUntil = now + 35.0
 		runtime.lastTimerSeconds = nil
+		runtime.timerPause = true
 		local prevPhase = runtime.phase
 		runtime.phase = "timer_return"
 
-		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
-		while runtime.active and os.clock() < waitEnd do
-			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand walk...")
-			task.wait(0.25)
+		-- Let any action already in progress finish, but do not start new automation.
+		while runtime.active and runtime.busy do task.wait(0.05) end
+		runtime.phase = "timer_return"
+
+		-- Wait for the game's actual teleport out of the dig site before starting the sand walk.
+		setStatus("0:00 - waiting for game teleport...")
+		local characterBeforeTeleport = player.Character
+		local savedPosition = runtime.savedDigPosition
+		local teleportedOut = false
+		while runtime.active and not teleportedOut do
+			local currentRoot = getRootPart()
+			if player.Character and player.Character ~= characterBeforeTeleport then
+				teleportedOut = true
+			elseif currentRoot and savedPosition and (currentRoot.Position - savedPosition).Magnitude >= 25 then
+				teleportedOut = true
+			end
+			if not teleportedOut then task.wait(0.1) end
 		end
 
 		local aboveSandCf
@@ -839,6 +857,7 @@ local function runBackgroundTimerReturn()
 		end
 
 		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
+		runtime.timerPause = false
 	elseif secs == nil or secs > 0 then
 		runtime.timerTriggeredThisCycle = false
 	end
@@ -1044,7 +1063,7 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
-		if runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig then
+		if not runtime.timerPause and (runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig) then
 			local latestShovel = runtime.latestBoughtItem.Shovel
 			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
 				return
@@ -1068,9 +1087,9 @@ trackConn(player.ChildAdded:Connect(function(c)
 end))
 
 trackConn(player.CharacterAdded:Connect(function()
-	if not runtime.active then return end
+	if not runtime.active or runtime.timerPause then return end
 	task.spawn(function()
-		reEquipDigToolAfterRebirth(5.0)
+		if not runtime.timerPause then reEquipDigToolAfterRebirth(5.0) end
 	end)
 end))
 
@@ -1385,7 +1404,7 @@ end)
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDig and not runtime.busy then
+		if runtime.autoDig and not runtime.busy and not runtime.timerPause then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
@@ -1417,6 +1436,7 @@ task.spawn(function()
 	resetUpgradeProgressIfRebirthed()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
+			if runtime.timerPause then return end
 			local now = os.clock()
 			if not getRootPart() then setStatus("Waiting for character..."); return end
 			resetUpgradeProgressIfRebirthed()
