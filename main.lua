@@ -1471,9 +1471,19 @@ local function walkToSandBlock(aboveSandCf)
 	if not char or not root or not hum or not aboveSandCf then return false end
 	restoreCharacterMovementState(char)
 
-	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
+	-- Place the HumanoidRootPart above the block's top face using the current
+	-- rig dimensions. A fixed +2 offset can put some rigs inside the sand or
+	-- leave others suspended, which caused the 0:00 sky/under-map teleport.
+	local rootHeight = root.Size.Y * 0.5
+	local hipHeight = hum.HipHeight or 2
+	local standGoal = Vector3.new(
+		aboveSandCf.Position.X,
+		aboveSandCf.Position.Y + hipHeight + rootHeight + 0.2,
+		aboveSandCf.Position.Z
+	)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	if horizDist <= 4.0 then return true end
+	local verticalDist = math.abs(standGoal.Y - root.Position.Y)
+	if horizDist <= 4.0 and verticalDist <= 4.0 then return true end
 
 	setStatus("Walking to nearest SandBlock...")
 	local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
@@ -1488,7 +1498,7 @@ local function walkToSandBlock(aboveSandCf)
 				local wpEnd = os.clock() + 2.5
 				while runtime.active and runtime.autoDig and os.clock() < wpEnd do
 					local rNow = getRootPart()
-					if not rNow or (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude <= 3.5 then break end
+					if not rNow or (wp.Position - rNow.Position).Magnitude <= 3.5 then break end
 					task.wait(0.08)
 				end
 			end
@@ -1499,14 +1509,14 @@ local function walkToSandBlock(aboveSandCf)
 	while runtime.active and runtime.autoDig and os.clock() < walkEnd do
 		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
-		local rem = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
+		local rem = (standGoal - curRoot.Position).Magnitude
 		if rem <= 4.0 then return true end
 		curHum:MoveTo(standGoal)
 		task.wait(0.12)
 	end
 
 	local finalRoot = getRootPart()
-	return finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.0
+	return finalRoot and (standGoal - finalRoot.Position).Magnitude <= 6.0
 end
 
 local function findNearestSellHut(originPos)
@@ -1610,16 +1620,34 @@ local function getSandBlockParts()
 end
 
 local function findAboveNearestSandBlock(currentPos)
+	-- Timer recovery must select a real sand cell in the active SandBlocks folder.
+	-- Compare horizontal distance first: the player's old digging X/Z is the
+	-- reliable anchor after the game teleports them out at 0:00. Use vertical
+	-- distance only to break ties between stacked cells at the same location.
 	if not currentPos then return nil end
-	local parts = getSandBlockParts()
-	local nearest, bestDist = nil, math.huge
-	for _, p in ipairs(parts) do
-		if p and p.Parent then
-			local dist = (p.Position - currentPos).Magnitude
-			if dist < bestDist then bestDist, nearest = dist, p end
+	local folder = workspace:FindFirstChild("SandBlocks")
+	if not folder then return nil end
+
+	local nearest, bestHorizontal, bestVertical = nil, math.huge, math.huge
+	for _, part in ipairs(folder:GetChildren()) do
+		if part:IsA("BasePart")
+			and part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
+			local dx = part.Position.X - currentPos.X
+			local dz = part.Position.Z - currentPos.Z
+			local horizontal = dx * dx + dz * dz
+			local vertical = math.abs(part.Position.Y - currentPos.Y)
+			if horizontal < bestHorizontal - 0.01
+				or (math.abs(horizontal - bestHorizontal) <= 0.01 and vertical < bestVertical) then
+				nearest = part
+				bestHorizontal = horizontal
+				bestVertical = vertical
+			end
 		end
 	end
-	if not nearest then return nil end
+
+	if not nearest or not nearest.Parent then return nil end
+	-- Return the top surface only. walkToSandBlock adds the character's
+	-- correct standing height, rather than placing the root inside the block.
 	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
 end
 
@@ -1668,7 +1696,11 @@ local function runBackgroundTimerReturn()
 
 		if runtime.active and runtime.autoDig and aboveSandCf then
 			if walkToSandBlock(aboveSandCf) then
-				runtime.savedDigPosition = aboveSandCf.Position
+				local landedRoot = getRootPart()
+				if landedRoot then
+					runtime.savedDigCFrame = landedRoot.CFrame
+					runtime.savedDigPosition = landedRoot.Position
+				end
 				setStatus("Walked to nearest SandBlock")
 			else
 				if runtime.autoDig then setStatus("Could not reach SandBlock") end
@@ -2456,65 +2488,104 @@ local function restoreChestStartPosition(keepSaved)
 	end
 end
 
--- Auto Dig Chests works independently of normal Auto Dig, but always restores the
--- exact position captured when the user enabled the chest toggle.
+-- Chest/normal Auto Dig handoff:
+-- Chest digging temporarily owns the character only while a valid chest is being
+-- processed. When no eligible chest remains (or a chest is unresponsive), the
+-- saved digging position is restored and the normal Auto Dig loop is released.
 task.spawn(function()
 	local failedTargets = {}
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		if runtime.autoDigChests and not runtime.busy then
+			-- Take the shared action lock while scanning/claiming a chest so the
+			-- normal dig loop cannot fire at the same time as a chest target.
 			runtime.busy = true
 			runtime.chestWorkerActive = true
-			runtime.phase = "chest_dig"
-			local okRun, errRun = pcall(function()
+			runtime.phase = "chest_scan"
+			local chestPart = nil
+			local okScan, scanErr = pcall(function()
 				local root = getRootPart()
-				if not root then
-					setStatus("Chest Dig: waiting for character")
-					return
-				end
-				local chestPart = findNextChestInCurrentArea(root, failedTargets)
-				if not chestPart then
-					if next(failedTargets) ~= nil then clearDict(failedTargets) end
-					if runtime.autoDigChests and runtime.chestReturnCFrame then
-						restoreChestStartPosition(true)
-					end
-					setStatus(runtime.autoDig and "Digging under you" or "Chest Dig: waiting for selected chests")
-					return
-				end
-				if not stableTeleportToChest(chestPart) then return end
-				setStatus("Chest Dig: " .. chestPart.Name)
-				local noProgressSince = os.clock()
-				local lastHealth = tonumber(chestPart.Health.Value) or 0
-				while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
-					local remoteClick = getEquippedRemoteClick()
-					if not remoteClick then
-						setStatus("Chest Dig: waiting for shovel")
-						task.wait(0.4)
-					else
-						fireChestDig(remoteClick, chestPart)
-						task.wait(CHEST_DIG_INTERVAL)
-						if not isLiveChestPart(chestPart) then break end
-						local healthNow = tonumber(chestPart.Health.Value) or 0
-						if healthNow < lastHealth then
-							lastHealth = healthNow
-							noProgressSince = os.clock()
-						elseif os.clock() - noProgressSince > CHEST_NO_PROGRESS_TIMEOUT then
-							failedTargets[chestPart] = true
-							break
+				if root then
+					-- Drop references to chests that have already disappeared. Keep
+					-- failed live chests excluded so the worker cannot retry one forever.
+					for failedPart in pairs(failedTargets) do
+						if not failedPart or not failedPart.Parent or not isLiveChestPart(failedPart) then
+							failedTargets[failedPart] = nil
 						end
 					end
+					chestPart = findNextChestInCurrentArea(root, failedTargets)
 				end
 			end)
-			if not okRun then setStatus("Chest Dig error: " .. tostring(errRun)) end
-			runtime.phase = "idle"
-			runtime.busy = false
-			runtime.chestWorkerActive = false
-			if not runtime.autoDigChests then
-				restoreChestStartPosition()
+			if not okScan then
+				setStatus("Chest scan error: " .. tostring(scanErr))
 			end
-			task.wait((runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.busy) and 0.65 or 0.15)
+
+			if chestPart and runtime.autoDigChests then
+				runtime.phase = "chest_dig"
+				local okRun, errRun = pcall(function()
+					if not stableTeleportToChest(chestPart) then
+						failedTargets[chestPart] = true
+						return
+					end
+					setStatus("Chest Dig: " .. chestPart.Name)
+					local noProgressSince = os.clock()
+					local healthObject = chestPart:FindFirstChild("Health")
+					local lastHealth = healthObject and tonumber(healthObject.Value) or 0
+					while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
+						local remoteClick = getEquippedRemoteClick()
+						if not remoteClick then
+							setStatus("Chest Dig: waiting for shovel")
+							task.wait(0.4)
+						else
+							fireChestDig(remoteClick, chestPart)
+							task.wait(CHEST_DIG_INTERVAL)
+							if not isLiveChestPart(chestPart) then break end
+							local currentHealth = chestPart:FindFirstChild("Health")
+							local healthNow = currentHealth and tonumber(currentHealth.Value) or 0
+							if healthNow < lastHealth then
+								lastHealth = healthNow
+								noProgressSince = os.clock()
+							elseif os.clock() - noProgressSince > CHEST_NO_PROGRESS_TIMEOUT then
+								-- Skip this still-existing chest and hand control back to
+								-- normal Auto Dig if no other selected chest is available.
+								failedTargets[chestPart] = true
+								break
+							end
+						end
+					end
+				end)
+				if not okRun then
+					failedTargets[chestPart] = true
+					setStatus("Chest Dig error: " .. tostring(errRun))
+				end
+			else
+				-- No selected chest is currently available. Restore the position
+				-- captured when chest automation was enabled, then release the lock
+				-- so Auto Dig can continue uninterrupted beneath the player.
+				if runtime.autoDigChests and runtime.chestReturnCFrame then
+					pcall(function() restoreChestStartPosition(true) end)
+				end
+				if runtime.autoDig then
+					setStatus("Digging under you")
+				else
+					setStatus("Chest Dig: waiting for selected chests")
+				end
+			end
+
+			-- If the user switched chest automation OFF during a chest dig,
+			-- restore the saved position before releasing the shared action lock.
+			if not runtime.autoDigChests and runtime.chestReturnCFrame then
+				pcall(function() restoreChestStartPosition() end)
+			end
+
+			runtime.phase = "idle"
+			runtime.chestWorkerActive = false
+			runtime.busy = false
+			-- Give normal Auto Dig time to work when no chest is available;
+			-- continue polling so newly spawned chests are picked up automatically.
+			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.65)
 		else
 			if not runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.chestWorkerActive then
-				restoreChestStartPosition()
+				pcall(function() restoreChestStartPosition() end)
 			end
 			task.wait(0.2)
 		end
