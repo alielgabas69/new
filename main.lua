@@ -58,6 +58,8 @@ local runtime = {
 	autoBuyCrate = false,
 	autoOpenCrate = false,
 	antiAFK = false,
+	guiToggleKey = Enum.KeyCode.LeftControl,
+	waitingForGuiKey = false,
 	statusText = "Idle",
 	cratesBoughtCount = 0,
 	cratesOpenedCount = 0,
@@ -247,14 +249,21 @@ end
 
 local function readNumericNode(node)
 	if not node then return nil end
-	if node:IsA("TextLabel") or node:IsA("TextButton") then
-		local v = parseNumber(node.Text)
-		if v ~= nil then return v end
+	if node:IsA("ValueBase") then
+		local value = tonumber(node.Value)
+		if value ~= nil then return value end
 	end
-	for _, d in ipairs(node:GetDescendants()) do
-		if d:IsA("TextLabel") or d:IsA("TextButton") then
-			local v = parseNumber(d.Text)
-			if v ~= nil then return v end
+	if node:IsA("TextLabel") or node:IsA("TextButton") or node:IsA("TextBox") then
+		local value = parseNumber(node.Text)
+		if value ~= nil then return value end
+	end
+	for _, descendant in ipairs(node:GetDescendants()) do
+		if descendant:IsA("ValueBase") then
+			local value = tonumber(descendant.Value)
+			if value ~= nil then return value end
+		elseif descendant:IsA("TextLabel") or descendant:IsA("TextButton") or descendant:IsA("TextBox") then
+			local value = parseNumber(descendant.Text)
+			if value ~= nil then return value end
 		end
 	end
 	return nil
@@ -325,19 +334,24 @@ local function getTier6HatAmount()
 end
 
 local function getPlayerCoins()
-	local upgradeCoins = readNumericNode(getGuiRoot({ "UpgradeShop", "Coins" }))
-	if upgradeCoins ~= nil then return upgradeCoins end
+	-- The game's UpgradeShop coin label is the primary source; Buttons.Coins is the fallback.
+	local candidates = {
+		getGuiRoot({ "UpgradeShop", "Coins" }),
+		getGuiRoot({ "Buttons", "Coins" }),
+	}
+	for _, node in ipairs(candidates) do
+		local value = readNumericNode(node)
+		if value ~= nil and value >= 0 then return value end
+	end
 
-	local buttonCoins = readNumericNode(getGuiRoot({ "Buttons", "Coins" }))
-	if buttonCoins ~= nil then return buttonCoins end
-
+	-- Value-based leaderstats are reliable when the GUI has not loaded yet.
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
 			local name = string.lower(stat.Name)
-			if stat:IsA("ValueBase") and (string.find(name, "coin", 1, true) or string.find(name, "cash", 1, true) or string.find(name, "money", 1, true)) then
-				local val = tonumber(stat.Value)
-				if val ~= nil then return val end
+			if stat:IsA("ValueBase") and (name == "coins" or name == "coin" or name == "cash" or name == "money") then
+				local value = tonumber(stat.Value)
+				if value ~= nil and value >= 0 then return value end
 			end
 		end
 	end
@@ -345,14 +359,45 @@ local function getPlayerCoins()
 end
 
 local function getRebirthCost()
-	local exactCoinsNode = getGuiRoot({ "Rebirth", "Needed", "Coins" })
+	local neededNode = getGuiRoot({ "Rebirth", "Needed" })
+	if not neededNode then return nil end
+
+	-- Prefer the exact Coins child. Do not scan the whole Needed panel blindly:
+	-- it may contain current progress or decorative text, not the required cost.
+	local exactCoinsNode = neededNode:FindFirstChild("Coins")
 	local exactCost = readNumericNode(exactCoinsNode)
 	if exactCost ~= nil and exactCost > 0 then return exactCost end
 
-	local neededNode = getGuiRoot({ "Rebirth", "Needed" })
-	local fallbackCost = readNumericNode(neededNode)
-	if fallbackCost ~= nil and fallbackCost > 0 then return fallbackCost end
+	-- Support alternate explicit cost-value names inside Needed, but never use an
+	-- arbitrary first number from the panel.
+	local acceptedNames = {
+		RequiredCoins = true, RebirthCost = true, Cost = true, Required = true, Amount = true,
+	}
+	for _, descendant in ipairs(neededNode:GetDescendants()) do
+		if acceptedNames[descendant.Name] then
+			local value = readNumericNode(descendant)
+			if value ~= nil and value > 0 then return value end
+		end
+	end
 
+	-- If Needed itself is a text value (rather than a container), it is safe to read.
+	if neededNode:IsA("TextLabel") or neededNode:IsA("TextButton") or neededNode:IsA("ValueBase") then
+		local directCost = readNumericNode(neededNode)
+		if directCost ~= nil and directCost > 0 then return directCost end
+	end
+	return nil
+end
+
+local function getRebirthCount()
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if not leaderstats then return nil end
+	for _, stat in ipairs(leaderstats:GetChildren()) do
+		local name = string.lower(stat.Name)
+		if stat:IsA("ValueBase") and (name == "rebirths" or name == "rebirth" or name == "rebirthcount") then
+			local value = tonumber(stat.Value)
+			if value ~= nil then return value end
+		end
+	end
 	return nil
 end
 
@@ -829,6 +874,83 @@ local function addActionButtonCard(parentPage, section, title, subtitle, buttonT
 	return card
 end
 
+local function addKeybindCard(parentPage, section, title, subtitle, orderIdx, initialKey, onKeyChosen)
+	local card = Instance.new("Frame")
+	card.LayoutOrder = orderIdx
+	card.Size = UDim2.new(1, 0, 0, 56)
+	card.BackgroundColor3 = THEME.CardBg
+	card.BorderSizePixel = 0
+	card.ZIndex = 7
+	card.Parent = parentPage
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+	if section then section.register(card) end
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = THEME.CardBorder
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Size = UDim2.new(1, -132, 0, 20)
+	titleLabel.Position = UDim2.fromOffset(14, 8)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = title
+	titleLabel.TextColor3 = THEME.TextPrimary
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 13
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.ZIndex = 8
+	titleLabel.Parent = card
+
+	local descLabel = Instance.new("TextLabel")
+	descLabel.Size = UDim2.new(1, -132, 0, 18)
+	descLabel.Position = UDim2.fromOffset(14, 29)
+	descLabel.BackgroundTransparency = 1
+	descLabel.Text = subtitle
+	descLabel.TextColor3 = THEME.TextSecondary
+	descLabel.Font = Enum.Font.Gotham
+	descLabel.TextSize = 10
+	descLabel.TextXAlignment = Enum.TextXAlignment.Left
+	descLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	descLabel.ZIndex = 8
+	descLabel.Parent = card
+
+	local keyButton = Instance.new("TextButton")
+	keyButton.Size = UDim2.fromOffset(108, 28)
+	keyButton.Position = UDim2.new(1, -120, 0.5, -14)
+	keyButton.BackgroundColor3 = THEME.TopBarBg
+	keyButton.BorderSizePixel = 0
+	keyButton.Text = initialKey.Name
+	keyButton.TextColor3 = THEME.TextPrimary
+	keyButton.Font = Enum.Font.GothamBold
+	keyButton.TextSize = 11
+	keyButton.ZIndex = 8
+	keyButton.Parent = card
+	Instance.new("UICorner", keyButton).CornerRadius = UDim.new(0, 6)
+	local keyStroke = Instance.new("UIStroke")
+	keyStroke.Color = THEME.CardBorder
+	keyStroke.Thickness = 1
+	keyStroke.Parent = keyButton
+
+	trackConn(keyButton.Activated:Connect(function()
+		runtime.waitingForGuiKey = true
+		keyButton.Text = "Press a key..."
+	end))
+	return {
+		card = card,
+		setKey = function(keyCode)
+			keyButton.Text = keyCode.Name
+			if onKeyChosen then onKeyChosen(keyCode) end
+		end,
+		setWaiting = function()
+			keyButton.Text = "Press a key..."
+		end,
+		setCancelled = function(keyCode)
+			keyButton.Text = keyCode.Name
+		end,
+	}
+end
+
 -- Create Tabs
 local mainPage = createTab("Main", 1)
 local upgradesPage = createTab("Upgrades", 2)
@@ -954,7 +1076,10 @@ addToggleCard(controlPage, controlSection, "Anti-AFK", "Prevents idle timeout wh
 	runtime.antiAFK = enabled
 	setStatus(enabled and "Anti-AFK enabled" or "Anti-AFK disabled")
 end)
-addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 3, function()
+local guiKeybindCard = addKeybindCard(controlPage, controlSection, "Toggle GUI Visibility", "Press this key to hide or show the hub", 3, runtime.guiToggleKey, function(keyCode)
+	runtime.guiToggleKey = keyCode
+end)
+addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 4, function()
 	restoreCharacterMovementState(player.Character)
 	setStatus("Character movement state restored")
 end)
@@ -1011,6 +1136,23 @@ do
 	trackConn(resizeGrip.InputBegan:Connect(function(input)
 		if not isMinimized and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 			resizing, resizeStart, sizeStart = true, input.Position, mainFrame.Size
+		end
+	end))
+
+	trackConn(UserInputService.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+		if runtime.waitingForGuiKey then
+			runtime.waitingForGuiKey = false
+			if input.KeyCode == Enum.KeyCode.Escape then
+				guiKeybindCard.setCancelled(runtime.guiToggleKey)
+			else
+				guiKeybindCard.setKey(input.KeyCode)
+			end
+			return
+		end
+		if UserInputService:GetFocusedTextBox() then return end
+		if input.KeyCode == runtime.guiToggleKey then
+			mainFrame.Visible = not mainFrame.Visible
 		end
 	end))
 
@@ -1930,29 +2072,48 @@ local function tryUpgradeSmart()
 end
 
 local function tryRebirth(coins)
+	if not rebirthRemote or not rebirthRemote.Parent then
+		local events = ReplicatedStorage:FindFirstChild("Events")
+		rebirthRemote = events and events:FindFirstChild("Rebirth")
+	end
 	if not rebirthRemote then return false, "Rebirth remote missing" end
 	local needed = getRebirthCost()
 	if needed == nil then return false, "Cannot read Rebirth cost" end
-	if coins < needed then return false, "Need " .. tostring(needed) .. " coins" end
+	if coins == nil then return false, "Cannot read coins" end
+	if coins < needed then return false, "Need " .. tostring(math.floor(needed)) .. " coins" end
+
+	local rebirthsBefore = getRebirthCount()
 	setStatus("Rebirthing...")
 	local ok, err = pcall(function()
 		if rebirthRemote:IsA("RemoteEvent") then rebirthRemote:FireServer()
-		elseif rebirthRemote:IsA("RemoteFunction") then rebirthRemote:InvokeServer() end
+		elseif rebirthRemote:IsA("RemoteFunction") then rebirthRemote:InvokeServer()
+		else error("Unsupported Rebirth remote type") end
 	end)
-	if ok then
-		task.wait(0.15)
-		local coinsAfter, nextCost = getPlayerCoins(), getRebirthCost()
-		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
-			resetUpgradeProgress()
-			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local equipped = reEquipDigToolAfterRebirth(12.0)
-			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 1.0)
-			runtime.digCooldownUntil = 0
-			return true, "Rebirthed (items reset)"
+	if not ok then return false, "Rebirth failed: " .. tostring(err) end
+
+	-- Wait for replicated stats/UI to update. A missing reading is never treated as success.
+	local confirmed, coinsAfter, nextCost = false, nil, nil
+	local deadline = os.clock() + 8
+	repeat
+		task.wait(0.25)
+		coinsAfter = getPlayerCoins()
+		nextCost = getRebirthCost()
+		local rebirthsAfter = getRebirthCount()
+		if (coinsAfter ~= nil and coinsAfter < coins)
+			or (nextCost ~= nil and nextCost ~= needed)
+			or (rebirthsBefore ~= nil and rebirthsAfter ~= nil and rebirthsAfter > rebirthsBefore) then
+			confirmed = true
+			break
 		end
-		return false, "Rebirth not confirmed"
-	end
-	return false, "Rebirth failed: " .. tostring(err)
+	until os.clock() >= deadline
+
+	if not confirmed then return false, "Rebirth not confirmed - check coin/cost readings" end
+	resetUpgradeProgress()
+	if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
+	local equipped = reEquipDigToolAfterRebirth(12.0)
+	runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 1.0)
+	runtime.digCooldownUntil = 0
+	return true, "Rebirthed (items reset)"
 end
 
 local function runLockedPhase(phaseName, actionFn, onDone)
