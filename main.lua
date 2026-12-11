@@ -195,7 +195,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.20"
+titleBar.Text = "SAND AUTO HUB v6.22"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -500,6 +500,26 @@ local function performAutoBuyCrate()
 	return true, runtime.lastBuyCrateStatus
 end
 
+local function resolveOpenCrateRemote()
+	if sendOpenCrateRemote and sendOpenCrateRemote.Parent then
+		return sendOpenCrateRemote
+	end
+	local ev = ReplicatedStorage:FindFirstChild("Events")
+	if ev then
+		sendOpenCrateRemote = ev:FindFirstChild("SendOpenCrate") or ev:FindFirstChild("OpenCrate")
+	end
+	return sendOpenCrateRemote
+end
+
+local function resolveTier6HatCrateInst()
+	if tier6HatCrateInst and tier6HatCrateInst.Parent then
+		return tier6HatCrateInst
+	end
+	local cf = ReplicatedStorage:FindFirstChild("Crates")
+	tier6HatCrateInst = cf and cf:FindFirstChild(TARGET_CRATE_NAME)
+	return tier6HatCrateInst
+end
+
 local function confirmChooseOpenIfVisible()
 	local chooseYes = getGuiRoot({ "Inventory", "ChooseOpen", "Yes" })
 	if chooseYes then activateGuiControl(chooseYes); return true end
@@ -509,23 +529,34 @@ end
 local function performAutoOpenCrate()
 	local ownedCrates = getTier6HatAmount()
 	if ownedCrates ~= nil and ownedCrates <= 0 then return false, "No Tier6Hat crates to open" end
-	setStatus("Opening crate...")
+	setStatus("Opening Tier6Hat crate...")
 	local opened = confirmChooseOpenIfVisible()
-	if sendOpenCrateRemote then
+	local openRemote = resolveOpenCrateRemote()
+	local crateInst = resolveTier6HatCrateInst() or TARGET_CRATE_NAME
+
+	if openRemote then
 		local ok, err = pcall(function()
 			local args = runtime.capturedOpenArgs
 			if args and args.n and args.n > 0 then
 				local unpacked = { table.unpack(args, 1, args.n) }
-				if sendOpenCrateRemote:IsA("RemoteEvent") then sendOpenCrateRemote:FireServer(table.unpack(unpacked))
-				elseif sendOpenCrateRemote:IsA("RemoteFunction") then sendOpenCrateRemote:InvokeServer(table.unpack(unpacked)) end
+				if openRemote:IsA("RemoteEvent") then openRemote:FireServer(table.unpack(unpacked))
+				elseif openRemote:IsA("RemoteFunction") then openRemote:InvokeServer(table.unpack(unpacked)) end
 			else
-				if sendOpenCrateRemote:IsA("RemoteEvent") then sendOpenCrateRemote:FireServer(TARGET_CRATE_NAME)
-				elseif sendOpenCrateRemote:IsA("RemoteFunction") then sendOpenCrateRemote:InvokeServer(TARGET_CRATE_NAME) end
+				if openRemote:IsA("RemoteEvent") then
+					openRemote:FireServer(crateInst, 1)
+					task.wait(0.05)
+					openRemote:FireServer(crateInst)
+					task.wait(0.05)
+					openRemote:FireServer(TARGET_CRATE_NAME)
+				elseif openRemote:IsA("RemoteFunction") then
+					openRemote:InvokeServer(crateInst, 1)
+				end
 			end
 		end)
 		if not ok and not opened then return false, "SendOpenCrate failed: " .. tostring(err) end
 		opened = true
 	end
+
 	if opened then
 		task.wait(0.12)
 		confirmChooseOpenIfVisible()
@@ -539,11 +570,11 @@ local function performAutoOpenCrate()
 				setStatus("Spinning crate...")
 			elseif sawSpin then
 				task.wait(0.2)
-				return true, "Opened crate"
+				return true, "Opened Tier6Hat crate"
 			end
 			task.wait(0.12)
 		end
-		return true, "Opened crate"
+		return true, "Opened Tier6Hat crate"
 	end
 	return false, "Open crate failed"
 end
@@ -854,6 +885,7 @@ local function equipSlotOne(itemName)
 		if tool then
 			if char and char:FindFirstChild(tool.Name) then return true end
 			pcall(function() hum:EquipTool(tool) end)
+			if char and char:FindFirstChild(tool.Name) then return true end
 		end
 	end
 	pcall(function()
@@ -863,7 +895,35 @@ local function equipSlotOne(itemName)
 			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 		end
 	end)
-	return true
+	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
+end
+
+local function equipAnyAvailableToolAfterRebirth()
+	local deadline = os.clock() + 1.5
+	while runtime.active and os.clock() < deadline do
+		local char = player.Character
+		local backpack = player:FindFirstChildOfClass("Backpack")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+		if char then
+			for _, c in ipairs(char:GetChildren()) do
+				if c:IsA("Tool") then return true end
+			end
+		end
+
+		if hum and backpack then
+			for _, c in ipairs(backpack:GetChildren()) do
+				if c:IsA("Tool") then
+					pcall(function() hum:EquipTool(c) end)
+					if char and char:FindFirstChild(c.Name) then return true end
+				end
+			end
+		end
+
+		equipSlotOne()
+		task.wait(0.15)
+	end
+	return false
 end
 
 local function hookBackpackInstantEquip(backpack)
@@ -879,6 +939,9 @@ local function hookBackpackInstantEquip(backpack)
 			if not (char and char:FindFirstChild(child.Name)) then
 				local hum = char and char:FindFirstChildOfClass("Humanoid")
 				if hum then pcall(function() hum:EquipTool(child) end) end
+			end
+			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) then
+				runtime.equippedLatestForCategory.Shovel = true
 			end
 			runtime.digCooldownUntil = 0
 		end
@@ -1043,9 +1106,12 @@ local function ensureLatestBoughtEquippedOnce(category)
 			return true
 		end
 		if runtime.equippedLatestForCategory.Shovel then return true end
-		local ok = equipSlotOne(latest.name)
-		if ok then runtime.equippedLatestForCategory.Shovel = true end
-		return ok
+		equipSlotOne(latest.name)
+		if char and char:FindFirstChild(latest.name) then
+			runtime.equippedLatestForCategory.Shovel = true
+			return true
+		end
+		return false
 	end
 	runtime.equippedLatestForCategory[category] = true
 	return true
@@ -1118,7 +1184,7 @@ local function tryUpgradeSmart()
 		elseif checkoutRemote:IsA("RemoteFunction") then checkoutRemote:InvokeServer(chosen.name) end
 	end)
 	if ok then
-		task.wait(0.08)
+		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
 		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
 			runtime.ownedCache[string.lower(chosen.name)] = true
@@ -1155,7 +1221,7 @@ local function tryRebirth(coins)
 				if closeCtrl then activateGuiControl(closeCtrl) end
 				if giveReward:IsA("GuiObject") then giveReward.Visible = false end
 			end
-			equipSlotOne()
+			equipAnyAvailableToolAfterRebirth()
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
