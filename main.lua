@@ -60,7 +60,6 @@ local runtime = {
 	autoOpenCrate = false,
 	antiAFK = true,
 	selectedChestTypes = {},
-	chestReturnCFrame = nil,
 	chestWorkerActive = false,
 	guiToggleKey = Enum.KeyCode.LeftControl,
 	waitingForGuiKey = false,
@@ -1082,29 +1081,9 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 				runtime.digCooldownUntil = 0
 			end
 		elseif stateKey == "autoDigChests" then
-			if enabled then
-				local root = getRootPart()
-				runtime.chestReturnCFrame = root and root.CFrame or nil
-			else
-				-- The chest worker restores the saved position after it exits its dig loop.
-				if not runtime.chestWorkerActive and runtime.chestReturnCFrame then
-					local saved = runtime.chestReturnCFrame
-					runtime.chestReturnCFrame = nil
-					task.defer(function()
-						local root = getRootPart()
-						if root and not runtime.autoDigChests then
-							root.AssemblyLinearVelocity = Vector3.zero
-							root.AssemblyAngularVelocity = Vector3.zero
-							root.Anchored = true
-							root.CFrame = saved
-							 task.wait(0.08)
-							root.Anchored = false
-							local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-							if hum then hum:ChangeState(Enum.HumanoidStateType.Running) end
-						end
-					end)
-				end
-			end
+			-- Chest automation no longer captures or restores an old CFrame.
+			-- This avoids snapping/anchoring the character at a stale position and
+			-- lets normal Auto Dig resume beneath the character's current position.
 		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end)
@@ -1118,11 +1097,23 @@ bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebi
 local chestsSection = createCollapsibleSection(chestsPage, "Chest Automation", 1)
 bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs selected chest types throughout this SandBlocks area", 2, "autoDigChests")
 
--- Only expose the two chest types requested: Alien Chest and Amethyst Chest.
+-- Populate Chest Type Selection from every usable template in ReplicatedStorage.Chests.
 local chestTemplatesFolder = ReplicatedStorage:FindFirstChild("Chests")
-local chestTypeNames = { "Alien Chest", "Amethyst Chest" }
-for _, chestTypeName in ipairs(chestTypeNames) do
-	runtime.selectedChestTypes[chestTypeName] = runtime.selectedChestTypes[chestTypeName] ~= false
+local chestTypeNames = {}
+if chestTemplatesFolder then
+	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
+		local hasChestMesh = false
+		for _, descendant in ipairs(template:GetDescendants()) do
+			if descendant.Name == "Chest" and (descendant:IsA("SpecialMesh") or descendant:IsA("MeshPart")) then
+				hasChestMesh = true
+				break
+			end
+		end
+		if hasChestMesh then
+			table.insert(chestTypeNames, template.Name)
+			runtime.selectedChestTypes[template.Name] = runtime.selectedChestTypes[template.Name] ~= false
+		end
+	end
 end
 table.sort(chestTypeNames)
 local chestTypesSection = createCollapsibleSection(chestsPage, "Chest Type Selection", 3)
@@ -2372,8 +2363,8 @@ local function getChestTypeName(part)
 		return nil
 	end
 	if not chestTemplatesFolder then return nil end
-	for _, typeName in ipairs({ "Alien Chest", "Amethyst Chest" }) do
-		local template = chestTemplatesFolder:FindFirstChild(typeName)
+	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
+		local typeName = template.Name
 		if template then
 			for _, descendant in ipairs(template:GetDescendants()) do
 				if descendant.Name == "Chest" then
@@ -2466,27 +2457,6 @@ local function stableTeleportToChest(chestPart)
 	return true
 end
 
-local function restoreChestStartPosition(keepSaved)
-	local saved = runtime.chestReturnCFrame
-	if not saved then return end
-	if not keepSaved then runtime.chestReturnCFrame = nil end
-	local root = getRootPart()
-	if not root then return end
-	-- Avoid repeatedly snapping the character when already back at the saved spot.
-	if (root.Position - saved.Position).Magnitude <= 2 then return end
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
-	root.Anchored = true
-	root.CFrame = saved
-	task.wait(0.1)
-	if root.Parent then root.Anchored = false end
-	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-	if hum then
-		hum.PlatformStand = false
-		hum.Sit = false
-		hum:ChangeState(Enum.HumanoidStateType.Running)
-	end
-end
 
 -- Chest/normal Auto Dig handoff:
 -- Chest digging temporarily owns the character only while a valid chest is being
@@ -2558,23 +2528,14 @@ task.spawn(function()
 					setStatus("Chest Dig error: " .. tostring(errRun))
 				end
 			else
-				-- No selected chest is currently available. Restore the position
-				-- captured when chest automation was enabled, then release the lock
-				-- so Auto Dig can continue uninterrupted beneath the player.
-				if runtime.autoDigChests and runtime.chestReturnCFrame then
-					pcall(function() restoreChestStartPosition(true) end)
-				end
+				-- No selected chest is available. Do not teleport to an old saved
+				-- CFrame; release the shared lock so Auto Dig continues beneath the
+				-- character's current, physically valid position.
 				if runtime.autoDig then
 					setStatus("Digging under you")
 				else
 					setStatus("Chest Dig: waiting for selected chests")
 				end
-			end
-
-			-- If the user switched chest automation OFF during a chest dig,
-			-- restore the saved position before releasing the shared action lock.
-			if not runtime.autoDigChests and runtime.chestReturnCFrame then
-				pcall(function() restoreChestStartPosition() end)
 			end
 
 			runtime.phase = "idle"
@@ -2584,9 +2545,6 @@ task.spawn(function()
 			-- continue polling so newly spawned chests are picked up automatically.
 			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.65)
 		else
-			if not runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.chestWorkerActive then
-				pcall(function() restoreChestStartPosition() end)
-			end
 			task.wait(0.2)
 		end
 	end
