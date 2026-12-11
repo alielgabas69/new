@@ -1387,57 +1387,66 @@ end
 
 local function performAutoOpenCrate()
 	local ownedCrates = getTier6HatAmount()
-	if ownedCrates ~= nil and ownedCrates <= 0 then return false, "No " .. CONFIG.TARGET_CRATE_NAME .. " crates to open" end
-	setStatus("Opening " .. CONFIG.TARGET_CRATE_NAME .. " crate...")
-	local opened = confirmChooseOpenIfVisible()
+	if ownedCrates ~= nil and ownedCrates <= 0 then
+		return false, "No " .. CONFIG.TARGET_CRATE_NAME .. " crates to open"
+	end
+
 	local openRemote = resolveOpenCrateRemote()
 	local crateInst = resolveTier6HatCrateInst() or CONFIG.TARGET_CRATE_NAME
-
-	if openRemote then
-		local ok, err = pcall(function()
-			local args = runtime.capturedOpenArgs
-			if args and args.n and args.n > 0 then
-				local unpacked = { table.unpack(args, 1, args.n) }
-				if openRemote:IsA("RemoteEvent") then openRemote:FireServer(table.unpack(unpacked))
-				elseif openRemote:IsA("RemoteFunction") then openRemote:InvokeServer(table.unpack(unpacked)) end
-			else
-				if openRemote:IsA("RemoteEvent") then
-					openRemote:FireServer(crateInst, 1)
-					task.wait(0.05)
-					openRemote:FireServer(crateInst)
-					task.wait(0.05)
-					openRemote:FireServer(CONFIG.TARGET_CRATE_NAME)
-				elseif openRemote:IsA("RemoteFunction") then
-					openRemote:InvokeServer(crateInst, 1)
-				end
-			end
-		end)
-		if not ok and not opened then return false, "SendOpenCrate failed: " .. tostring(err) end
-		opened = true
+	if not openRemote and not confirmChooseOpenIfVisible() then
+		return false, "Open crate failed"
 	end
 
-	if opened then
-		task.wait(0.12)
-		confirmChooseOpenIfVisible()
-		local deadline, sawSpin = os.clock() + 6.0, false
-		while runtime.active and os.clock() < deadline do
-			confirmChooseOpenIfVisible()
-			local spinner = getGuiRoot({ "Inventory", "CrateSpinner", "Spinner" })
-			local spinning = spinner and ((spinner:IsA("GuiObject") and spinner.Visible) or (spinner.Parent and spinner.Parent:IsA("GuiObject") and spinner.Parent.Visible))
-			if spinning then
-				sawSpin = true
-				setStatus("Spinning crate...")
-			elseif sawSpin then
-				task.wait(0.2)
-				runtime.cratesOpenedCount += 1
-				return true, "Opened " .. CONFIG.TARGET_CRATE_NAME .. " crate"
-			end
-			task.wait(0.12)
+	local openedAny = false
+	local maxIterations = 500
+	local iterations = 0
+
+	while runtime.active and runtime.autoOpenCrate and iterations < maxIterations do
+		iterations += 1
+		local currentAmount = getTier6HatAmount()
+		if currentAmount ~= nil and currentAmount <= 0 then
+			break
 		end
+
+		setStatus("Opening " .. CONFIG.TARGET_CRATE_NAME .. " crate...")
+		local firedThisStep = confirmChooseOpenIfVisible()
+
+		if openRemote then
+			local ok = pcall(function()
+				local args = runtime.capturedOpenArgs
+				if args and args.n and args.n > 0 then
+					local unpacked = { table.unpack(args, 1, args.n) }
+					if openRemote:IsA("RemoteEvent") then
+						openRemote:FireServer(table.unpack(unpacked))
+					elseif openRemote:IsA("RemoteFunction") then
+						openRemote:InvokeServer(table.unpack(unpacked))
+					end
+				else
+					if openRemote:IsA("RemoteEvent") then
+						openRemote:FireServer(crateInst, 1)
+					elseif openRemote:IsA("RemoteFunction") then
+						openRemote:InvokeServer(crateInst, 1)
+					end
+				end
+			end)
+			if ok then
+				firedThisStep = true
+			end
+		end
+
+		if not firedThisStep then
+			break
+		end
+
+		openedAny = true
 		runtime.cratesOpenedCount += 1
-		return true, "Opened " .. CONFIG.TARGET_CRATE_NAME .. " crate"
+		task.wait(0.08)
 	end
-	return false, "Open crate failed"
+
+	if openedAny then
+		return true, "Opened " .. CONFIG.TARGET_CRATE_NAME .. " crates"
+	end
+	return false, "No " .. CONFIG.TARGET_CRATE_NAME .. " crates to open"
 end
 
 local function moveToCFrameSafe(cf, yLift)
@@ -2474,9 +2483,29 @@ end
 
 local islandsFolder = ReplicatedStorage:FindFirstChild("Islands")
 
+local function getAllIslandAnchorPositions()
+	local anchors = {}
+	if not islandsFolder then return anchors end
+	for _, island in ipairs(islandsFolder:GetChildren()) do
+		for _, anchorName in ipairs({ "StartPos", "Teleport", "SellCF", "UpgradeCF" }) do
+			local anchor = island:FindFirstChild(anchorName)
+			local cf = nil
+			if anchor and anchor:IsA("CFrameValue") then
+				cf = anchor.Value
+			elseif anchor and anchor:IsA("BasePart") then
+				cf = anchor.CFrame
+			end
+			if cf then
+				table.insert(anchors, cf.Position)
+			end
+		end
+	end
+	return anchors
+end
+
 local function getCurrentIslandAnchor(pos)
 	if not islandsFolder or not pos then return nil end
-	local bestDist = math.huge
+	local bestPos, bestDist = nil, math.huge
 	for _, island in ipairs(islandsFolder:GetChildren()) do
 		for _, anchorName in ipairs({ "StartPos", "Teleport", "SellCF", "UpgradeCF" }) do
 			local anchor = island:FindFirstChild(anchorName)
@@ -2490,26 +2519,42 @@ local function getCurrentIslandAnchor(pos)
 				local d = (cf.Position - pos).Magnitude
 				if d < bestDist then
 					bestDist = d
+					bestPos = cf.Position
 				end
 			end
 		end
 	end
-	return bestDist < math.huge and bestDist or nil
+	return bestPos
 end
 
--- Only check chests in the island you are currently in (within ISLAND_CHEST_RADIUS).
+-- Only check chests in the island you are currently in (within ISLAND_CHEST_RADIUS of current island anchor).
 local function findNextChestInCurrentArea(root, excluded)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
-	local _ = getCurrentIslandAnchor(root.Position)
+	local currentIslandPos = getCurrentIslandAnchor(root.Position)
+	if not currentIslandPos then return nil end
+	local allAnchors = getAllIslandAnchorPositions()
+
 	local nearest, nearestDistance = nil, CONFIG.ISLAND_CHEST_RADIUS
 	for _, child in ipairs(sandFolder:GetDescendants()) do
 		if child:IsA("BasePart") then
 			local wasFailed = type(excluded) == "table" and excluded[child] == true
 			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health") then
-				local distance = (child.Position - root.Position).Magnitude
-				if distance < nearestDistance and isLiveChestPart(child) and isChestTypeSelected(child) then
-					nearest, nearestDistance = child, distance
+				local distFromIsland = (child.Position - currentIslandPos).Magnitude
+				if distFromIsland < nearestDistance then
+					local belongsToCurrentIsland = true
+					for _, anchorPos in ipairs(allAnchors) do
+						if (child.Position - anchorPos).Magnitude < distFromIsland - 1.0 then
+							belongsToCurrentIsland = false
+							break
+						end
+					end
+					if belongsToCurrentIsland and isLiveChestPart(child) and isChestTypeSelected(child) then
+						local playerDist = (child.Position - root.Position).Magnitude
+						if playerDist < nearestDistance then
+							nearest, nearestDistance = child, playerDist
+						end
+					end
 				end
 			end
 		end
