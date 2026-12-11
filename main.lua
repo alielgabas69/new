@@ -71,7 +71,7 @@ local runtime = {
 	crateInsufficientNotified = false,
 	capturedOpenArgs = nil,
 	backpackFullSignal = false,
-	busy = false,	
+	busy = false,
 	lockOwner = nil,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
@@ -136,8 +136,9 @@ local function restoreCharacterMovementState(char)
 
 	for _, part in ipairs(char:GetDescendants()) do
 		if part:IsA("BasePart") then
-			if part.Name == "HumanoidRootPart" then
-				part.Anchored = false
+			part.Anchored = false
+			if part.Name ~= "HumanoidRootPart" then
+				part.CanCollide = true
 			end
 			part.AssemblyLinearVelocity = Vector3.zero
 			part.AssemblyAngularVelocity = Vector3.zero
@@ -146,6 +147,7 @@ local function restoreCharacterMovementState(char)
 
 	if root then
 		root.Anchored = false
+		root.CanCollide = true
 	end
 
 	if hum then
@@ -158,7 +160,7 @@ local function restoreCharacterMovementState(char)
 			or state == Enum.HumanoidStateType.Seated
 			or state == Enum.HumanoidStateType.FallingDown
 			or state == Enum.HumanoidStateType.Ragdoll then
-			hum:ChangeState(Enum.HumanoidStateType.Running)
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
 		end
 	end
 
@@ -299,7 +301,6 @@ local function getGuiRoot(subPathList)
 		return cur
 	end
 
-	-- Search each root independently. ipairs stops at the first nil entry.
 	local found = searchRoot(playerGui:FindFirstChild("Gui"))
 	if found then return found end
 	return searchRoot(StarterGui:FindFirstChild("Gui"))
@@ -354,7 +355,6 @@ local function getTier6HatAmount()
 end
 
 local function getPlayerCoins()
-	-- The game's UpgradeShop coin label is the primary source; Buttons.Coins is the fallback.
 	local candidates = {
 		getGuiRoot({ "UpgradeShop", "Coins" }),
 		getGuiRoot({ "Buttons", "Coins" }),
@@ -364,7 +364,6 @@ local function getPlayerCoins()
 		if value ~= nil and value >= 0 then return value end
 	end
 
-	-- Value-based leaderstats are reliable when the GUI has not loaded yet.
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
@@ -382,14 +381,10 @@ local function getRebirthCost()
 	local neededNode = getGuiRoot({ "Rebirth", "Needed" })
 	if not neededNode then return nil end
 
-	-- Prefer the exact Coins child. Do not scan the whole Needed panel blindly:
-	-- it may contain current progress or decorative text, not the required cost.
 	local exactCoinsNode = neededNode:FindFirstChild("Coins")
 	local exactCost = readNumericNode(exactCoinsNode)
 	if exactCost ~= nil and exactCost > 0 then return exactCost end
 
-	-- Support alternate explicit cost-value names inside Needed, but never use an
-	-- arbitrary first number from the panel.
 	local acceptedNames = {
 		RequiredCoins = true, RebirthCost = true, Cost = true, Required = true, Amount = true,
 	}
@@ -400,7 +395,6 @@ local function getRebirthCost()
 		end
 	end
 
-	-- If Needed itself is a text value (rather than a container), it is safe to read.
 	if neededNode:IsA("TextLabel") or neededNode:IsA("TextButton") or neededNode:IsA("ValueBase") then
 		local directCost = readNumericNode(neededNode)
 		if directCost ~= nil and directCost > 0 then return directCost end
@@ -558,9 +552,6 @@ sideDivider.Position = UDim2.fromOffset(SIDEBAR_W - 1, 0)
 sideDivider.BackgroundColor3 = THEME.CardBorder
 sideDivider.BorderSizePixel = 0
 sideDivider.ZIndex = 22
--- Keep the divider outside the sidebar's UIListLayout.
--- If it is parented to sidebar, its full-height size consumes the first
--- layout slot and pushes Main/Crates/Upgrades/Control below the visible area.
 sideDivider.Parent = bodyContainer
 
 local navLayout = Instance.new("UIListLayout")
@@ -675,7 +666,6 @@ local function createTab(tabName, orderIdx)
 	return page
 end
 
--- Clickable collapsible section header: clicking toggles arrow ("v" <-> ">") and hides/shows member cards
 local function createCollapsibleSection(parentPage, sectionTitle, orderIdx)
 	local bannerBtn = Instance.new("TextButton")
 	bannerBtn.LayoutOrder = orderIdx
@@ -1038,7 +1028,6 @@ local function refreshStatusCard()
 	local rubies = getPlayerRubies()
 	local coinsStr = coins and tostring(math.floor(coins)) or "--"
 	local rubiesStr = rubies and tostring(math.floor(rubies)) or "--"
-	-- Show the shovel that is actually equipped, not merely the last one purchased.
 	local currentShovel = "Not equipped"
 	local character = player.Character
 	if character then
@@ -1063,10 +1052,55 @@ end
 
 local function setStatus(value)
 	value = tostring(value)
-	-- Avoid needlessly refreshing the State line when the status has not changed.
 	if runtime.statusText == value then return end
 	runtime.statusText = value
 	refreshStatusCard()
+end
+
+local chestLockSavedCollide = nil
+local chestCharacterLocked = false
+
+local function setChestCharacterLocked(locked)
+	local char = player.Character
+	local root = getRootPart()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if locked then
+		if not chestCharacterLocked and char then
+			chestLockSavedCollide = {}
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					chestLockSavedCollide[part] = part.CanCollide
+					part.CanCollide = false
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end
+		chestCharacterLocked = true
+		if root then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.Anchored = true
+		end
+		if hum then
+			hum.Sit = false
+			hum.PlatformStand = false
+		end
+	else
+		chestCharacterLocked = false
+		if char and chestLockSavedCollide then
+			for part, wasCollidable in pairs(chestLockSavedCollide) do
+				if part and part.Parent and part:IsA("BasePart") then
+					part.CanCollide = (part.Name == "HumanoidRootPart") and wasCollidable or true
+					part.AssemblyLinearVelocity = Vector3.zero
+					part.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end
+		chestLockSavedCollide = nil
+		restoreCharacterMovementState(char)
+	end
 end
 
 local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, stateKey)
@@ -1078,17 +1112,15 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 			runtime.lastBuyCrateStatus = nil
 			runtime.crateInsufficientNotified = false
 		elseif stateKey == "autoDig" then
-			-- The timer watcher is controlled by the user's Auto Dig toggle.
-			-- Reset its observation state so disabling it cannot trigger a stale 0:00 event.
 			runtime.lastTimerSeconds = nil
 			runtime.timerTriggeredThisCycle = false
 			if not enabled then
 				runtime.digCooldownUntil = 0
 			end
 		elseif stateKey == "autoDigChests" then
-			-- Chest automation no longer captures or restores an old CFrame.
-			-- This avoids snapping/anchoring the character at a stale position and
-			-- lets normal Auto Dig resume beneath the character's current position.
+			if not enabled then
+				setChestCharacterLocked(false)
+			end
 		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end)
@@ -1102,7 +1134,6 @@ bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebi
 local chestsSection = createCollapsibleSection(chestsPage, "Chest Automation", 1)
 bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs selected chest types throughout this SandBlocks area", 2, "autoDigChests")
 
--- Populate Chest Type Selection from every usable template in ReplicatedStorage.Chests.
 local chestTemplatesFolder = ReplicatedStorage:FindFirstChild("Chests")
 local chestTypeNames = {}
 if chestTemplatesFolder then
@@ -1175,6 +1206,7 @@ local guiKeybindCard = addKeybindCard(controlPage, controlSection, "Toggle GUI V
 	runtime.guiToggleKey = keyCode
 end)
 addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 4, function()
+	setChestCharacterLocked(false)
 	restoreCharacterMovementState(player.Character)
 	setStatus("Character movement state restored")
 end)
@@ -1203,6 +1235,7 @@ trackConn(closeBtn.Activated:Connect(function()
 	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoDigChests, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate, runtime.antiAFK =
 		false, false, false, false, false, false, false, false, false
 	cleanupConns()
+	setChestCharacterLocked(false)
 	restoreCharacterMovementState(player.Character)
 	screenGui:Destroy()
 end))
@@ -1320,7 +1353,6 @@ local function performAutoBuyCrate()
 		end
 		return false, ""
 	end
-	-- Re-arm the one-time warning only after the player can afford the crate.
 	if rubies ~= nil and rubies >= requiredRubies then
 		runtime.crateInsufficientNotified = false
 	end
@@ -1469,61 +1501,6 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
-local function walkToSandBlock(aboveSandCf)
-	if not runtime.autoDig then return false end
-	local char, root = player.Character, getRootPart()
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not hum or not aboveSandCf then return false end
-	restoreCharacterMovementState(char)
-
-	-- Place the HumanoidRootPart above the block's top face using the current
-	-- rig dimensions. A fixed +2 offset can put some rigs inside the sand or
-	-- leave others suspended, which caused the 0:00 sky/under-map teleport.
-	local rootHeight = root.Size.Y * 0.5
-	local hipHeight = hum.HipHeight or 2
-	local standGoal = Vector3.new(
-		aboveSandCf.Position.X,
-		aboveSandCf.Position.Y + hipHeight + rootHeight + 0.2,
-		aboveSandCf.Position.Z
-	)
-	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	local verticalDist = math.abs(standGoal.Y - root.Position.Y)
-	if horizDist <= 4.0 and verticalDist <= 4.0 then return true end
-
-	setStatus("Walking to nearest SandBlock...")
-	local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
-	local ok = pcall(function() path:ComputeAsync(root.Position, standGoal) end)
-	if ok and path.Status == Enum.PathStatus.Success then
-		for i, wp in ipairs(path:GetWaypoints()) do
-			if i >= 2 and runtime.active and runtime.autoDig then
-				local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-				if not curRoot or not curHum then break end
-				if wp.Action == Enum.PathWaypointAction.Jump then curHum.Jump = true end
-				curHum:MoveTo(wp.Position)
-				local wpEnd = os.clock() + 2.5
-				while runtime.active and runtime.autoDig and os.clock() < wpEnd do
-					local rNow = getRootPart()
-					if not rNow or (wp.Position - rNow.Position).Magnitude <= 3.5 then break end
-					task.wait(0.08)
-				end
-			end
-		end
-	end
-
-	local walkEnd = os.clock() + 12.0
-	while runtime.active and runtime.autoDig and os.clock() < walkEnd do
-		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-		if not curRoot or not curHum then break end
-		local rem = (standGoal - curRoot.Position).Magnitude
-		if rem <= 4.0 then return true end
-		curHum:MoveTo(standGoal)
-		task.wait(0.12)
-	end
-
-	local finalRoot = getRootPart()
-	return finalRoot and (standGoal - finalRoot.Position).Magnitude <= 6.0
-end
-
 local function findNearestSellHut(originPos)
 	local bestCf, bestDist = nil, math.huge
 	for _, child in ipairs(workspace:GetChildren()) do
@@ -1588,77 +1565,7 @@ local function readCurrentTimerSeconds()
 	return best
 end
 
-local function getSandBlockParts()
-	local now = os.clock()
-	local ttl = runtime.sandPartCacheTtl or CONFIG.SAND_FOLDER_CACHE_TTL
-	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < ttl then
-		local valid = {}
-		for _, part in ipairs(runtime.sandPartCache) do
-			if part and part.Parent and part:IsA("BasePart") then
-				table.insert(valid, part)
-			end
-		end
-		runtime.sandPartCache = valid
-		return valid
-	end
-
-	local parts = {}
-	local usedFallback = false
-	local folder = workspace:FindFirstChild("SandBlocks")
-	if folder then
-		for _, d in ipairs(folder:GetDescendants()) do
-			if d:IsA("BasePart") then table.insert(parts, d) end
-		end
-	end
-	if #parts == 0 then
-		usedFallback = true
-		for _, d in ipairs(workspace:GetDescendants()) do
-			if d:IsA("BasePart") and d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-				table.insert(parts, d)
-			end
-		end
-	end
-	runtime.sandPartCache = parts
-	runtime.sandPartCacheAt = now
-	runtime.sandPartCacheTtl = usedFallback and CONFIG.SAND_FALLBACK_CACHE_TTL or CONFIG.SAND_FOLDER_CACHE_TTL
-	return parts
-end
-
-local function findAboveNearestSandBlock(currentPos)
-	-- Timer recovery must select a real sand cell in the active SandBlocks folder.
-	-- Compare horizontal distance first: the player's old digging X/Z is the
-	-- reliable anchor after the game teleports them out at 0:00. Use vertical
-	-- distance only to break ties between stacked cells at the same location.
-	if not currentPos then return nil end
-	local folder = workspace:FindFirstChild("SandBlocks")
-	if not folder then return nil end
-
-	local nearest, bestHorizontal, bestVertical = nil, math.huge, math.huge
-	for _, part in ipairs(getSandBlockParts()) do
-		if part and part.Parent and part:IsDescendantOf(folder)
-			and part:IsA("BasePart")
-			and part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-			local dx = part.Position.X - currentPos.X
-			local dz = part.Position.Z - currentPos.Z
-			local horizontal = dx * dx + dz * dz
-			local vertical = math.abs(part.Position.Y - currentPos.Y)
-			if horizontal < bestHorizontal - 0.01
-				or (math.abs(horizontal - bestHorizontal) <= 0.01 and vertical < bestVertical) then
-				nearest = part
-				bestHorizontal = horizontal
-				bestVertical = vertical
-			end
-		end
-	end
-
-	if not nearest or not nearest.Parent then return nil end
-	-- Return the top surface only. walkToSandBlock adds the character's
-	-- correct standing height, rather than placing the root inside the block.
-	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
-end
-
 local function runBackgroundTimerReturn()
-	-- Timer monitoring and the 0:00 wait routine run only while Auto Dig is enabled.
 	if not runtime.autoDig then
 		runtime.lastTimerSeconds = nil
 		runtime.timerTriggeredThisCycle = false
@@ -1906,6 +1813,7 @@ local function equipSlotOne(itemName)
 	end
 	return false
 end
+
 reEquipDigToolAfterRebirth = function(maxWait)
 	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
 	local lastAttemptAt = 0
@@ -1960,8 +1868,6 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
-		-- Only consider the exact shovel just purchased. Never auto-equip arbitrary
-		-- tools (temporary items, explosives, or tools granted during another action).
 		if not (runtime.autoUpgrade or runtime.autoRebirth) then return end
 		local latestShovel = runtime.latestBoughtItem and runtime.latestBoughtItem.Shovel
 		if not latestShovel or string.lower(child.Name) ~= string.lower(latestShovel.name or "") then return end
@@ -1971,8 +1877,6 @@ local function hookBackpackInstantEquip(backpack)
 			if runtime.busy or runtime.chestWorkerActive or runtime.phase ~= "idle" then return end
 			local currentChar = player.Character
 			if not currentChar then return end
-			-- Do not replace a currently equipped digging tool; targeted/manual equip
-			-- routines and the user's active shovel always take precedence.
 			for _, equipped in ipairs(currentChar:GetChildren()) do
 				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then return end
 			end
@@ -2233,7 +2137,6 @@ local function tryUpgradeSmart()
 		elseif checkoutRemote:IsA("RemoteFunction") then checkoutRemote:InvokeServer(chosen.name) end
 	end)
 	if ok then
-		-- Wait for the server to replicate the purchased shovel into the Backpack.
 		local confirmDeadline = os.clock() + (chosen.category == "Shovel" and 4.0 or 1.0)
 		local owned = false
 		repeat
@@ -2246,7 +2149,6 @@ local function tryUpgradeSmart()
 		until not runtime.active or os.clock() >= confirmDeadline
 
 		local coinsAfter = getPlayerCoins()
-		-- A coin decrease alone is not proof that a shovel was granted.
 		local purchaseConfirmed = (chosen.category == "Shovel" and owned)
 			or (chosen.category ~= "Shovel" and (owned or (coinsAfter ~= nil and coinsAfter < coins)))
 		if purchaseConfirmed then
@@ -2286,7 +2188,6 @@ local function tryRebirth(coins)
 	end)
 	if not ok then return false, "Rebirth failed: " .. tostring(err) end
 
-	-- Wait for replicated stats/UI to update. A missing reading is never treated as success.
 	local confirmed, coinsAfter, nextCost = false, nil, nil
 	local deadline = os.clock() + 8
 	repeat
@@ -2321,8 +2222,6 @@ local function acquireRuntimeLock(phaseName)
 end
 
 local function releaseRuntimeLock(owner)
-	-- Only the task that acquired the lock may release it. A finishing loop must
-	-- never clear another loop's busy state or phase.
 	if owner and runtime.lockOwner == owner then
 		runtime.lockOwner = nil
 		runtime.busy = false
@@ -2347,7 +2246,6 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	return okCall and actionOk
 end
 
--- Background watcher for 0:00 timer; active only while the user enables Auto Dig
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
@@ -2357,7 +2255,6 @@ task.spawn(function()
 	end
 end)
 
--- Periodic UI live stat refresh (Coins, Rubies, Shovel)
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		pcall(refreshStatusCard)
@@ -2365,10 +2262,9 @@ task.spawn(function()
 	end
 end)
 
--- Chest detection: live chest parts are coordinate-named BaseParts directly under
--- Workspace.SandBlocks, with Chest and Health children (confirmed from Explorer).
 local CHEST_DIG_INTERVAL = 0.22
-local CHEST_NO_PROGRESS_TIMEOUT = 8
+local CHEST_NO_PROGRESS_TIMEOUT = 15
+local CHEST_TEMP_SKIP_SECONDS = 6
 
 local function isLiveChestPart(part)
 	if not part or not part:IsA("BasePart") or not part.Parent then return false end
@@ -2418,15 +2314,14 @@ local resolvedChestTypeCache = setmetatable({}, { __mode = "k" })
 
 local function colorsClose(a, b)
 	if not a or not b then return false end
-	-- Color3 uses R/G/B; SpecialMesh.VertexColor is a Vector3 (X/Y/Z).
 	local ar, ag, ab
 	local br, bg, bb
 	if typeof(a) == "Color3" then ar, ag, ab = a.R, a.G, a.B else ar, ag, ab = a.X, a.Y, a.Z end
 	if typeof(b) == "Color3" then br, bg, bb = b.R, b.G, b.B else br, bg, bb = b.X, b.Y, b.Z end
 	if ar == nil or ag == nil or ab == nil or br == nil or bg == nil or bb == nil then return false end
-	return math.abs(ar - br) < 0.025
-		and math.abs(ag - bg) < 0.025
-		and math.abs(ab - bb) < 0.025
+	return math.abs(ar - br) < 0.035
+		and math.abs(ag - bg) < 0.035
+		and math.abs(ab - bb) < 0.035
 end
 
 local function getChestTypeName(part)
@@ -2434,9 +2329,6 @@ local function getChestTypeName(part)
 	local cachedName = resolvedChestTypeCache[part]
 	if cachedName ~= nil then return cachedName end
 
-	-- Match the live chest mesh against cached templates. Empty/unreplicated texture
-	-- IDs are not wildcards; if mesh/color data cannot uniquely identify a tier,
-	-- wait for replication rather than selecting the wrong chest type.
 	local liveMesh = part:FindFirstChild("Chest")
 	local liveSig = getChestMeshSignature(liveMesh)
 	if not liveSig then return nil end
@@ -2448,13 +2340,12 @@ local function getChestTypeName(part)
 				if liveSig.textureId ~= "" and sig.textureId ~= "" then
 					if liveSig.textureId ~= sig.textureId then compatible = false else score += 8 end
 				elseif liveSig.textureId == "" then
-					-- Do not accept a texture-ambiguous match while the live texture
-					-- is empty; color must provide a reliable discriminator.
-					if not liveSig.vertexColor or not sig.vertexColor
-						or not colorsClose(liveSig.vertexColor, sig.vertexColor) then
-						compatible = false
-					else
+					if liveSig.vertexColor and sig.vertexColor and colorsClose(liveSig.vertexColor, sig.vertexColor) then
 						score += 4
+					elseif liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then
+						score += 2
+					else
+						compatible = false
 					end
 				elseif sig.textureId == "" then
 					compatible = false
@@ -2527,18 +2418,19 @@ local function getCurrentIslandAnchor(pos)
 	return bestPos
 end
 
--- Only check chests in the island you are currently in (within ISLAND_CHEST_RADIUS of current island anchor).
 local function findNextChestInCurrentArea(root, excluded)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
 	local currentIslandPos = getCurrentIslandAnchor(root.Position)
 	if not currentIslandPos then return nil end
 	local allAnchors = getAllIslandAnchorPositions()
+	local now = os.clock()
 
 	local nearest, nearestDistance = nil, CONFIG.ISLAND_CHEST_RADIUS
 	for _, child in ipairs(sandFolder:GetDescendants()) do
 		if child:IsA("BasePart") then
-			local wasFailed = type(excluded) == "table" and excluded[child] == true
+			local skipUntil = type(excluded) == "table" and excluded[child] or nil
+			local wasFailed = type(skipUntil) == "number" and now < skipUntil
 			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health") then
 				local distFromIsland = (child.Position - currentIslandPos).Magnitude
 				if distFromIsland < nearestDistance then
@@ -2586,57 +2478,6 @@ local function fireChestDig(remoteClick, chestPart)
 	return ok
 end
 
-local chestLockSavedCollide = nil
-local chestCharacterLocked = false
-
-local function setChestCharacterLocked(locked)
-	local char = player.Character
-	local root = getRootPart()
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-
-	if locked then
-		if not chestCharacterLocked and char then
-			chestLockSavedCollide = {}
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
-					chestLockSavedCollide[part] = part.CanCollide
-					part.CanCollide = false
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
-		end
-		chestCharacterLocked = true
-		if root then
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.Anchored = true
-		end
-		if hum then
-			hum.Sit = false
-			hum.PlatformStand = false
-		end
-	else
-		chestCharacterLocked = false
-		if char and chestLockSavedCollide then
-			for part, wasCollidable in pairs(chestLockSavedCollide) do
-				if part and part.Parent then
-					part.CanCollide = wasCollidable
-					part.AssemblyLinearVelocity = Vector3.zero
-					part.AssemblyAngularVelocity = Vector3.zero
-				end
-			end
-		end
-		chestLockSavedCollide = nil
-		if root then
-			root.Anchored = false
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-		end
-		restoreCharacterMovementState(char)
-	end
-end
-
 local function stableTeleportToChest(chestPart)
 	local char = player.Character
 	local root = getRootPart()
@@ -2668,26 +2509,21 @@ local function stableTeleportToChest(chestPart)
 	return true
 end
 
-
--- Chest/normal Auto Dig handoff:
--- Chest digging temporarily owns the character only while a valid chest is being
--- processed. When no eligible chest remains (or a chest is unresponsive), the
--- saved digging position is restored and the normal Auto Dig loop is released.
 task.spawn(function()
 	local failedTargets = {}
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local chestLockOwner = runtime.autoDigChests and acquireRuntimeLock("chest_scan") or nil
 		if chestLockOwner then
-			-- Chest work and secondary automation share the same owner-checked lock.
 			runtime.chestWorkerActive = true
 			local chestPart = nil
+			local nowScan = os.clock()
+
 			local okScan, scanErr = pcall(function()
 				local root = getRootPart()
 				if root then
-					-- Drop references to chests that have already disappeared. Keep
-					-- failed live chests excluded so the worker cannot retry one forever.
-					for failedPart in pairs(failedTargets) do
-						if not failedPart or not failedPart.Parent or not isLiveChestPart(failedPart) then
+					for failedPart, skipUntil in pairs(failedTargets) do
+						if not failedPart or not failedPart.Parent or not isLiveChestPart(failedPart)
+							or (type(skipUntil) == "number" and nowScan >= skipUntil) then
 							failedTargets[failedPart] = nil
 						end
 					end
@@ -2702,7 +2538,7 @@ task.spawn(function()
 				runtime.phase = "chest_dig"
 				local okRun, errRun = pcall(function()
 					if not stableTeleportToChest(chestPart) then
-						failedTargets[chestPart] = true
+						failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
 						return
 					end
 					setStatus("Chest Dig: " .. chestPart.Name)
@@ -2710,12 +2546,30 @@ task.spawn(function()
 					local healthObject = chestPart:FindFirstChild("Health")
 					local lastHealth = healthObject and tonumber(healthObject.Value) or 0
 					while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
+						-- Keep character anchored right inside the chest while it's alive
+						local rootNow = getRootPart()
+						if rootNow and chestPart and chestPart.Parent then
+							local _, yRot = rootNow.CFrame:ToEulerAnglesYXZ()
+							local targetPosCf = CFrame.new(chestPart.Position) * CFrame.Angles(0, yRot, 0)
+							if (rootNow.Position - targetPosCf.Position).Magnitude > 0.35 then
+								rootNow.Anchored = false
+								pcall(function() player.Character:PivotTo(targetPosCf) end)
+								rootNow.CFrame = targetPosCf
+								rootNow.AssemblyLinearVelocity = Vector3.zero
+								rootNow.AssemblyAngularVelocity = Vector3.zero
+								rootNow.Anchored = true
+							end
+						end
+
 						local remoteClick = getEquippedRemoteClick()
 						if not remoteClick then
 							setStatus("Chest Dig: waiting for shovel")
-							task.wait(0.4)
+							task.wait(0.35)
 						else
-							fireChestDig(remoteClick, chestPart)
+							local fired = fireChestDig(remoteClick, chestPart)
+							if fired then
+								noProgressSince = os.clock()
+							end
 							task.wait(CHEST_DIG_INTERVAL)
 							if not isLiveChestPart(chestPart) then break end
 							local currentHealth = chestPart:FindFirstChild("Health")
@@ -2724,23 +2578,19 @@ task.spawn(function()
 								lastHealth = healthNow
 								noProgressSince = os.clock()
 							elseif os.clock() - noProgressSince > CHEST_NO_PROGRESS_TIMEOUT then
-								-- Skip this still-existing chest and hand control back to
-								-- normal Auto Dig if no other selected chest is available.
-								failedTargets[chestPart] = true
+								failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
 								break
 							end
 						end
 					end
 				end)
 				if not okRun then
-					failedTargets[chestPart] = true
+					if chestPart then
+						failedTargets[chestPart] = os.clock() + CHEST_TEMP_SKIP_SECONDS
+					end
 					setStatus("Chest Dig error: " .. tostring(errRun))
 				end
 			else
-				setChestCharacterLocked(false)
-				-- No selected chest is available. Do not teleport to an old saved
-				-- CFrame; release the shared lock so Auto Dig continues beneath the
-				-- character's current, physically valid position.
 				if runtime.autoDig then
 					setStatus("Digging under you")
 				else
@@ -2748,14 +2598,9 @@ task.spawn(function()
 				end
 			end
 
-			if not runtime.autoDigChests or not runtime.active then
-				setChestCharacterLocked(false)
-			end
-
+			setChestCharacterLocked(false)
 			runtime.chestWorkerActive = false
 			releaseRuntimeLock(chestLockOwner)
-			-- Give normal Auto Dig time to work when no chest is available;
-			-- continue polling so newly spawned chests are picked up automatically.
 			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.9)
 		else
 			setChestCharacterLocked(false)
@@ -2859,10 +2704,9 @@ task.spawn(function()
 		end)
 
 		if not okTick then
-			-- Only recover shared state when no task owns the lock; never clear a
-			-- chest/secondary action's busy flag or alter its character movement.
 			if runtime.lockOwner == nil then
 				runtime.busy, runtime.phase = false, "idle"
+				setChestCharacterLocked(false)
 				restoreCharacterMovementState(player.Character)
 			end
 			setStatus("Error: " .. tostring(tickErr))
