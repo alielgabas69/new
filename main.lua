@@ -1054,6 +1054,14 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 		if stateKey == "autoBuyCrate" then
 			runtime.lastBuyCrateStatus = nil
 			runtime.crateInsufficientNotified = false
+		elseif stateKey == "autoDig" then
+			-- The timer watcher is controlled by the user's Auto Dig toggle.
+			-- Reset its observation state so disabling it cannot trigger a stale 0:00 event.
+			runtime.lastTimerSeconds = nil
+			runtime.timerTriggeredThisCycle = false
+			if not enabled then
+				runtime.digCooldownUntil = 0
+			end
 		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end)
@@ -1383,6 +1391,7 @@ local function moveToCFrameSafe(cf, yLift)
 end
 
 local function walkToSandBlock(aboveSandCf)
+	if not runtime.autoDig then return false end
 	local char, root = player.Character, getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not aboveSandCf then return false end
@@ -1397,13 +1406,13 @@ local function walkToSandBlock(aboveSandCf)
 	local ok = pcall(function() path:ComputeAsync(root.Position, standGoal) end)
 	if ok and path.Status == Enum.PathStatus.Success then
 		for i, wp in ipairs(path:GetWaypoints()) do
-			if i >= 2 and runtime.active then
+			if i >= 2 and runtime.active and runtime.autoDig then
 				local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
 				if not curRoot or not curHum then break end
 				if wp.Action == Enum.PathWaypointAction.Jump then curHum.Jump = true end
 				curHum:MoveTo(wp.Position)
 				local wpEnd = os.clock() + 2.5
-				while runtime.active and os.clock() < wpEnd do
+				while runtime.active and runtime.autoDig and os.clock() < wpEnd do
 					local rNow = getRootPart()
 					if not rNow or (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude <= 3.5 then break end
 					task.wait(0.08)
@@ -1413,7 +1422,7 @@ local function walkToSandBlock(aboveSandCf)
 	end
 
 	local walkEnd = os.clock() + 12.0
-	while runtime.active and os.clock() < walkEnd do
+	while runtime.active and runtime.autoDig and os.clock() < walkEnd do
 		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 		local rem = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
@@ -1541,6 +1550,12 @@ local function findAboveNearestSandBlock(currentPos)
 end
 
 local function runBackgroundTimerReturn()
+	-- Timer monitoring and the 0:00 return routine run only while Auto Dig is enabled.
+	if not runtime.autoDig then
+		runtime.lastTimerSeconds = nil
+		runtime.timerTriggeredThisCycle = false
+		return
+	end
 	if runtime.busy then return end
 	local now = os.clock()
 	local secs = readCurrentTimerSeconds()
@@ -1563,28 +1578,28 @@ local function runBackgroundTimerReturn()
 		runtime.phase = "timer_return"
 
 		local waitEnd = os.clock() + CONFIG.TIMER_WALK_DELAY_SECONDS
-		while runtime.active and os.clock() < waitEnd do
+		while runtime.active and runtime.autoDig and os.clock() < waitEnd do
 			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand walk...")
 			task.wait(0.25)
 		end
 
 		local aboveSandCf
 		local searchEnd = os.clock() + 10.0
-		while runtime.active and os.clock() < searchEnd do
+		while runtime.active and runtime.autoDig and os.clock() < searchEnd do
 			local r = getRootPart()
 			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
 			if aboveSandCf then break end
 			task.wait(0.25)
 		end
 
-		if runtime.active and aboveSandCf then
+		if runtime.active and runtime.autoDig and aboveSandCf then
 			if walkToSandBlock(aboveSandCf) then
 				runtime.savedDigPosition = aboveSandCf.Position
 				setStatus("Walked to nearest SandBlock")
 			else
-				setStatus("Could not reach SandBlock")
+				if runtime.autoDig then setStatus("Could not reach SandBlock") end
 			end
-		elseif runtime.active then
+		elseif runtime.active and runtime.autoDig then
 			setStatus("No SandBlocks part found")
 		end
 
@@ -2202,7 +2217,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	return okCall and actionOk
 end
 
--- Always-on background watcher for 0:00 timer, 20s wait, & nearest SandBlocks walk
+-- Background watcher for 0:00 timer; active only while the user enables Auto Dig
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
