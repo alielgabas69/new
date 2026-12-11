@@ -658,12 +658,16 @@ local function walkToSandBlock(aboveSandCf)
 	local function distanceTo(goal, root)
 		return (Vector3.new(goal.X, 0, goal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 	end
+	local function isCenteredOnSand(goal, root)
+		return distanceTo(goal, root) <= 1.25
+	end
 	local function isNearGoal3D(goal, root, maxDist)
 		return (goal - root.Position).Magnitude <= maxDist
 	end
-	local function moveAndWait(goal, timeout)
+	local function moveAndWait(goal, timeout, reachRadius)
 		local _, root, hum = getLiveCharacter()
 		if not root or not hum then return false end
+		local targetRadius = reachRadius or 1.25
 		local finished = false
 		local moveConn
 		moveConn = hum.MoveToFinished:Connect(function()
@@ -677,7 +681,7 @@ local function walkToSandBlock(aboveSandCf)
 				if moveConn then moveConn:Disconnect() end
 				return false
 			end
-			if distanceTo(goal, currentRoot) <= 3.5 then
+			if distanceTo(goal, currentRoot) <= targetRadius then
 				if moveConn then moveConn:Disconnect() end
 				return true
 			end
@@ -686,7 +690,15 @@ local function walkToSandBlock(aboveSandCf)
 		end
 		if moveConn then moveConn:Disconnect() end
 		local _, finalRoot = getLiveCharacter()
-		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= 4.5
+		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= math.max(targetRadius, 1.5)
+	end
+	local function stepOntoExactCenter()
+		local _, root, hum = getLiveCharacter()
+		if not root or not hum then return false end
+		if isCenteredOnSand(standGoal, root) then return true end
+		moveAndWait(standGoal, 2.0, 1.15)
+		local _, afterRoot = getLiveCharacter()
+		return afterRoot ~= nil and isCenteredOnSand(standGoal, afterRoot)
 	end
 
 	local _, root = getLiveCharacter()
@@ -695,8 +707,8 @@ local function walkToSandBlock(aboveSandCf)
 		setStatus("SandBlock too far to walk")
 		return false
 	end
-	if distanceTo(standGoal, root) <= 4.0 then return true end
-	setStatus("Walking to nearest SandBlock...")
+	if isCenteredOnSand(standGoal, root) then return true end
+	setStatus("Walking to center of nearest SandBlock...")
 
 	-- Recalculate the route if a waypoint is blocked or the character has just respawned.
 	for attempt = 1, 2 do
@@ -720,29 +732,30 @@ local function walkToSandBlock(aboveSandCf)
 					local wp = waypoints[i]
 					if wp.Action == Enum.PathWaypointAction.Jump then liveHum.Jump = true end
 					local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 10, 2.5, 6)
-					if not moveAndWait(wp.Position, timeout) then break end
+					if not moveAndWait(wp.Position, timeout, 2.0) then break end
 				end
 			end
 
-			local _, afterPathRoot = getLiveCharacter()
-			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then return true end
+			if stepOntoExactCenter() then return true end
 
-			-- Direct MoveTo fallback when pathfinding cannot produce or complete a route.
+			-- Direct MoveTo onto the exact block center when pathfinding stops or hits an edge.
+			local _, afterPathRoot = getLiveCharacter()
 			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 8, 5, 10)
-			if moveAndWait(standGoal, directTimeout) then return true end
+			moveAndWait(standGoal, directTimeout, 1.15)
+			if stepOntoExactCenter() then return true end
 		end
 		task.wait(0.25)
 	end
 
-	-- Safe TP fallback only if the SandBlock is confirmed close to the player's current position.
+	-- Safe TP fallback centered directly above the SandBlock only if confirmed close.
 	local _, finalRoot = getLiveCharacter()
 	if not finalRoot then return false end
-	if distanceTo(standGoal, finalRoot) <= 6.0 then
+	if isCenteredOnSand(standGoal, finalRoot) then
 		return true
 	end
 	if isNearGoal3D(standGoal, finalRoot, MAX_SAND_TP_FALLBACK_DISTANCE) then
-		setStatus("Walk blocked - short TP to nearby SandBlock...")
-		return moveToCFrameSafe(aboveSandCf, 2.5)
+		setStatus("Edge/walk blocked - centering above nearby SandBlock...")
+		return moveToCFrameSafe(CFrame.new(aboveSandCf.Position), 2.5)
 	end
 
 	setStatus("SandBlock too far for TP fallback")
@@ -927,9 +940,9 @@ local function runBackgroundTimerReturn()
 			if runtime.active and aboveSandCf then
 				if walkToSandBlock(aboveSandCf) then
 					runtime.savedDigPosition = aboveSandCf.Position
-					setStatus("Reached nearby SandBlock")
+					setStatus("Centered above nearby SandBlock")
 				else
-					setStatus("Could not reach nearby SandBlock")
+					setStatus("Could not center on nearby SandBlock")
 				end
 			elseif runtime.active then
 				setStatus("No nearby SandBlock within " .. tostring(MAX_SAND_SEARCH_DISTANCE) .. " studs")
@@ -1474,7 +1487,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Timer watcher: pause 5 seconds before 0:00, wait 5 seconds after 0:00, then walk to nearby SandBlock (short TP fallback only if nearby)
+-- Timer watcher: pause 5 seconds before 0:00, wait 5 seconds after 0:00, then walk to center of nearby SandBlock
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
