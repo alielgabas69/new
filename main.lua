@@ -33,7 +33,8 @@ end)()
 
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
-local TIMER_PAUSE_LEAD_SECONDS = 5
+local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
+local TIMER_WALK_DELAY_SECONDS = 5
 local ANTI_AFK_INTERVAL_SECONDS = 600
 
 local runtime = {
@@ -46,7 +47,8 @@ local runtime = {
 	lastBuyCrateStatus = nil, capturedOpenArgs = nil, backpackFullSignal = false, busy = false,
 	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
-	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil, timerPause = false,
+	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
+	timerPauseActive = false,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
 	sandPartCache = nil, sandPartCacheAt = 0,
@@ -85,7 +87,7 @@ local function cleanupConns()
 end
 
 local function performAntiAFK()
-	if not runtime.active or not runtime.antiAfk or runtime.timerPause then return end
+	if not runtime.active or not runtime.antiAfk or runtime.timerPauseActive or runtime.phase == "timer_return" then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new(0, 0))
@@ -101,7 +103,7 @@ end
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime do
 		task.wait(ANTI_AFK_INTERVAL_SECONDS)
-		if runtime.active and _G.SandHubRuntime == runtime and runtime.antiAfk and not runtime.timerPause then
+		if runtime.active and _G.SandHubRuntime == runtime and runtime.antiAfk then
 			performAntiAFK()
 		end
 	end
@@ -638,47 +640,80 @@ local function moveToCFrameSafe(cf, yLift)
 end
 
 local function walkToSandBlock(aboveSandCf)
-	local char, root = player.Character, getRootPart()
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not hum or not aboveSandCf then return false end
-	hum.PlatformStand = false; hum.Sit = false; root.Anchored = false
+	if not aboveSandCf then return false end
 
 	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
-	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	if horizDist <= 4.0 then return true end
-
-	setStatus("Walking to nearest SandBlock...")
-	local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
-	local ok = pcall(function() path:ComputeAsync(root.Position, standGoal) end)
-	if ok and path.Status == Enum.PathStatus.Success then
-		for i, wp in ipairs(path:GetWaypoints()) do
-			if i >= 2 and runtime.active and runtime.phase == "timer_return" then
-				local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-				if not curRoot or not curHum then break end
-				if wp.Action == Enum.PathWaypointAction.Jump then curHum.Jump = true end
-				curHum:MoveTo(wp.Position)
-				local wpEnd = os.clock() + 2.5
-				while runtime.active and runtime.phase == "timer_return" and os.clock() < wpEnd do
-					local rNow = getRootPart()
-					if not rNow or (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude <= 3.5 then break end
-					task.wait(0.08)
-				end
-			end
+	local function getLiveCharacter()
+		local char = player.Character
+		local root = getRootPart()
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not root or not hum or hum.Health <= 0 then return nil, nil, nil end
+		hum.PlatformStand = false
+		hum.Sit = false
+		root.Anchored = false
+		return char, root, hum
+	end
+	local function distanceTo(goal, root)
+		return (Vector3.new(goal.X, 0, goal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+	end
+	local function moveAndWait(goal, timeout)
+		local _, root, hum = getLiveCharacter()
+		if not root or not hum then return false end
+		hum:MoveTo(goal)
+		local deadline = os.clock() + timeout
+		while runtime.active and runtime.phase == "timer_return" and os.clock() < deadline do
+			local _, currentRoot = getLiveCharacter()
+			if not currentRoot then return false end
+			if distanceTo(goal, currentRoot) <= 3.5 then return true end
+			task.wait(0.1)
 		end
+		local _, finalRoot = getLiveCharacter()
+		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= 4.5
 	end
 
-	local walkEnd = os.clock() + 6.0
-	while runtime.active and runtime.phase == "timer_return" and os.clock() < walkEnd do
-		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-		if not curRoot or not curHum then break end
-		local rem = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if rem <= 4.0 then return true end
-		curHum:MoveTo(standGoal)
-		task.wait(0.12)
+	local _, root = getLiveCharacter()
+	if not root then return false end
+	if distanceTo(standGoal, root) <= 4.0 then return true end
+	setStatus("Walking to nearest SandBlock...")
+
+	-- Recalculate the route if a waypoint is blocked or the character has just respawned.
+	for attempt = 1, 3 do
+		if not runtime.active or runtime.phase ~= "timer_return" then return false end
+		local _, currentRoot = getLiveCharacter()
+		if not currentRoot then
+			task.wait(0.25)
+		else
+			local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
+			local pathOk = pcall(function() path:ComputeAsync(currentRoot.Position, standGoal) end)
+			local reachedByPath = false
+			if pathOk and path.Status == Enum.PathStatus.Success then
+				local waypoints = path:GetWaypoints()
+				reachedByPath = true
+				for i = 2, #waypoints do
+					if not runtime.active or runtime.phase ~= "timer_return" then return false end
+					local _, liveRoot, liveHum = getLiveCharacter()
+					if not liveRoot or not liveHum then reachedByPath = false; break end
+					local wp = waypoints[i]
+					if wp.Action == Enum.PathWaypointAction.Jump then liveHum.Jump = true end
+					local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
+					if not moveAndWait(wp.Position, timeout) then reachedByPath = false; break end
+				end
+			else
+				reachedByPath = false
+			end
+
+			local _, afterPathRoot = getLiveCharacter()
+			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then return true end
+
+			-- Direct MoveTo fallback also runs when pathfinding cannot produce a route.
+			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 6, 8, 18)
+			if moveAndWait(standGoal, directTimeout) then return true end
+		end
+		task.wait(0.35)
 	end
 
-	local finalRoot = getRootPart()
-	return finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.0
+	local _, finalRoot = getLiveCharacter()
+	return finalRoot ~= nil and distanceTo(standGoal, finalRoot) <= 6.0
 end
 
 local function findNearestSellHut(originPos)
@@ -797,11 +832,12 @@ local function runBackgroundTimerReturn()
 	if secs ~= nil and secs > 0 then
 		runtime.lastTimerSeconds = secs
 		runtime.timerTriggeredThisCycle = false
-		if secs <= TIMER_PAUSE_LEAD_SECONDS then
-			runtime.timerPause = true
-			setStatus("Timer ending - pausing automation...")
-		end
-		if not runtime.timerPause and runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
+		if secs <= TIMER_PAUSE_BEFORE_ZERO_SECONDS and not runtime.timerPauseActive then
+			local r = getRootPart()
+			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
+			runtime.timerPauseActive = true
+			setStatus("Timer ending - automation paused")
+		elseif not runtime.timerPauseActive and runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
 			local r = getRootPart()
 			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
 		end
@@ -811,33 +847,31 @@ local function runBackgroundTimerReturn()
 	local hitZero = (secs ~= nil and secs <= 0) or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
-		runtime.timerReturnCooldownUntil = now + 35.0
+		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
 		runtime.lastTimerSeconds = nil
-		runtime.timerPause = true
-		local prevPhase = runtime.phase
+		runtime.timerPauseActive = true
 		runtime.phase = "timer_return"
 
-		-- Let any action already in progress finish, but do not start new automation.
-		while runtime.active and runtime.busy do task.wait(0.05) end
-		runtime.phase = "timer_return"
-
-		-- Wait for the game's actual teleport out of the dig site before starting the sand walk.
-		setStatus("0:00 - waiting for game teleport...")
-		local characterBeforeTeleport = player.Character
-		local savedPosition = runtime.savedDigPosition
-		local teleportedOut = false
-		while runtime.active and not teleportedOut do
-			local currentRoot = getRootPart()
-			if player.Character and player.Character ~= characterBeforeTeleport then
-				teleportedOut = true
-			elseif currentRoot and savedPosition and (currentRoot.Position - savedPosition).Magnitude >= 25 then
-				teleportedOut = true
-			end
-			if not teleportedOut then task.wait(0.1) end
+		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+		while runtime.active and os.clock() < waitEnd do
+			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s after teleport before sand walk...")
+			task.wait(0.1)
 		end
 
+		-- Give the teleport a moment to finish and reacquire the live character before walking.
+		local characterReadyEnd = os.clock() + 8.0
+		while runtime.active and os.clock() < characterReadyEnd do
+			local char = player.Character
+			local root = getRootPart()
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if root and hum and hum.Health > 0 then break end
+			task.wait(0.2)
+		end
+
+		-- The SandBlocks may have regenerated during the teleport; discard the old cache.
+		runtime.sandPartCache = nil
 		local aboveSandCf
-		local searchEnd = os.clock() + 10.0
+		local searchEnd = os.clock() + 12.0
 		while runtime.active and os.clock() < searchEnd do
 			local r = getRootPart()
 			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
@@ -856,8 +890,8 @@ local function runBackgroundTimerReturn()
 			setStatus("No SandBlocks part found")
 		end
 
-		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
-		runtime.timerPause = false
+		runtime.timerPauseActive = false
+		runtime.phase = "idle"
 	elseif secs == nil or secs > 0 then
 		runtime.timerTriggeredThisCycle = false
 	end
@@ -1063,7 +1097,7 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
-		if not runtime.timerPause and (runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig) then
+		if runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig then
 			local latestShovel = runtime.latestBoughtItem.Shovel
 			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
 				return
@@ -1087,9 +1121,9 @@ trackConn(player.ChildAdded:Connect(function(c)
 end))
 
 trackConn(player.CharacterAdded:Connect(function()
-	if not runtime.active or runtime.timerPause then return end
+	if not runtime.active then return end
 	task.spawn(function()
-		if not runtime.timerPause then reEquipDigToolAfterRebirth(5.0) end
+		reEquipDigToolAfterRebirth(5.0)
 	end)
 end))
 
@@ -1391,7 +1425,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Always-on background watcher for 0:00 timer, 20s wait, & nearest SandBlocks walk
+-- Timer watcher: pause 5 seconds before 0:00, wait 5 seconds after 0:00, then walk to nearest SandBlock
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
@@ -1404,7 +1438,7 @@ end)
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDig and not runtime.busy and not runtime.timerPause then
+		if runtime.autoDig and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
@@ -1436,12 +1470,11 @@ task.spawn(function()
 	resetUpgradeProgressIfRebirthed()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		local okTick, tickErr = pcall(function()
-			if runtime.timerPause then return end
 			local now = os.clock()
 			if not getRootPart() then setStatus("Waiting for character..."); return end
 			resetUpgradeProgressIfRebirthed()
 
-			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
+			if runtime.autoRebirth and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.rebirthCooldownUntil then
 				local coins, needed = getPlayerCoins(), getRebirthCost()
 				if coins ~= nil and needed ~= nil and coins >= needed then
 					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb) runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15) end)
@@ -1452,22 +1485,22 @@ task.spawn(function()
 				end
 			end
 
-			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil and isBackpackFull() then
+			if runtime.autoSell and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.sellCooldownUntil and isBackpackFull() then
 				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 0.4 end)
 				return
 			end
 
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
+			if runtime.autoUpgrade and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.upgradeCooldownUntil then
 				runLockedPhase("upgrade", tryUpgradeSmart, function(up) runtime.upgradeCooldownUntil = os.clock() + (up and 0.2 or 0.5) end)
 			end
 
-			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
+			if runtime.autoBuyCrate and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.buyCrateCooldownUntil then
 				runLockedPhase("buy_crate", performAutoBuyCrate, function(b) runtime.buyCrateCooldownUntil = os.clock() + (b and 0.35 or 1.0) end)
-			elseif runtime.autoBuyCrate and not runtime.busy and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
+			elseif runtime.autoBuyCrate and not runtime.busy and not runtime.timerPauseActive and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
 				setStatus(runtime.lastBuyCrateStatus)
 			end
 
-			if runtime.autoOpenCrate and not runtime.busy and now >= runtime.openCrateCooldownUntil then
+			if runtime.autoOpenCrate and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.openCrateCooldownUntil then
 				runLockedPhase("open_crate", performAutoOpenCrate, function(o) runtime.openCrateCooldownUntil = os.clock() + (o and 0.35 or 1.0) end)
 			end
 
