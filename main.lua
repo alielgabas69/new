@@ -871,6 +871,7 @@ local function addActionButtonCard(parentPage, section, title, subtitle, buttonT
 	descLbl.Font = Enum.Font.Gotham
 	descLbl.TextSize = 11
 	descLbl.TextXAlignment = Enum.TextXAlignment.Left
+	descLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	descLbl.ZIndex = 8
 	descLbl.Parent = card
 
@@ -1647,7 +1648,7 @@ local function findAboveNearestSandBlock(currentPos)
 end
 
 local function runBackgroundTimerReturn()
-	-- Timer monitoring and the 0:00 return routine run only while Auto Dig is enabled.
+	-- Timer monitoring and the 0:00 wait routine run only while Auto Dig is enabled.
 	if not runtime.autoDig then
 		runtime.lastTimerSeconds = nil
 		runtime.timerTriggeredThisCycle = false
@@ -1669,39 +1670,28 @@ local function runBackgroundTimerReturn()
 	local hitZero = (secs ~= nil and secs <= 0) or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
-		runtime.timerReturnCooldownUntil = now + CONFIG.TIMER_WALK_DELAY_SECONDS + 4.0
+		runtime.timerReturnCooldownUntil = now + 10.0
 		runtime.lastTimerSeconds = nil
 		local prevPhase = runtime.phase
 		runtime.phase = "timer_return"
 
-		local waitEnd = os.clock() + CONFIG.TIMER_WALK_DELAY_SECONDS
+		local root = getRootPart()
+		local startPos = root and root.Position
+		local waitEnd = os.clock() + 8.0
 		while runtime.active and runtime.autoDig and os.clock() < waitEnd do
-			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand walk...")
-			task.wait(0.25)
-		end
-
-		local aboveSandCf
-		local searchEnd = os.clock() + 10.0
-		while runtime.active and runtime.autoDig and os.clock() < searchEnd do
-			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
-			if aboveSandCf then break end
-			task.wait(0.25)
-		end
-
-		if runtime.active and runtime.autoDig and aboveSandCf then
-			if walkToSandBlock(aboveSandCf) then
+			setStatus("0:00 - waiting for game teleport...")
+			local curRoot = getRootPart()
+			if startPos and curRoot and (curRoot.Position - startPos).Magnitude > 12 then
+				task.wait(0.25)
 				local landedRoot = getRootPart()
 				if landedRoot then
 					runtime.savedDigCFrame = landedRoot.CFrame
 					runtime.savedDigPosition = landedRoot.Position
 				end
-				setStatus("Walked to nearest SandBlock")
-			else
-				if runtime.autoDig then setStatus("Could not reach SandBlock") end
+				setStatus("Game teleported - resuming")
+				break
 			end
-		elseif runtime.active and runtime.autoDig then
-			setStatus("No SandBlocks part found")
+			task.wait(0.15)
 		end
 
 		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
@@ -2419,6 +2409,24 @@ local function getChestMeshSignature(meshObject)
 	return { meshId = meshId, textureId = textureId or "", color = color, vertexColor = vertexColor }
 end
 
+local cachedChestTemplates = {}
+if chestTemplatesFolder then
+	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
+		local sigs = {}
+		for _, descendant in ipairs(template:GetDescendants()) do
+			if descendant.Name == "Chest" then
+				local sig = getChestMeshSignature(descendant)
+				if sig then table.insert(sigs, sig) end
+			end
+		end
+		if #sigs > 0 then
+			cachedChestTemplates[template.Name] = sigs
+		end
+	end
+end
+
+local resolvedChestTypeCache = setmetatable({}, { __mode = "k" })
+
 local function colorsClose(a, b)
 	if not a or not b then return false end
 	-- Color3 uses R/G/B; SpecialMesh.VertexColor is a Vector3 (X/Y/Z).
@@ -2433,44 +2441,48 @@ local function colorsClose(a, b)
 end
 
 local function getChestTypeName(part)
-	-- Match the live chest mesh against every template. Empty/unreplicated texture
+	if not part then return nil end
+	local cachedName = resolvedChestTypeCache[part]
+	if cachedName ~= nil then return cachedName end
+
+	-- Match the live chest mesh against cached templates. Empty/unreplicated texture
 	-- IDs are not wildcards; if mesh/color data cannot uniquely identify a tier,
 	-- wait for replication rather than selecting the wrong chest type.
-	local liveMesh = part and part:FindFirstChild("Chest")
+	local liveMesh = part:FindFirstChild("Chest")
 	local liveSig = getChestMeshSignature(liveMesh)
-	if not liveSig or not chestTemplatesFolder then return nil end
+	if not liveSig then return nil end
 	local bestName, bestScore, tied = nil, -1, false
-	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
-		for _, descendant in ipairs(template:GetDescendants()) do
-			if descendant.Name == "Chest" then
-				local sig = getChestMeshSignature(descendant)
-				if sig and sig.meshId == liveSig.meshId then
-					local score, compatible = 1, true
-					if liveSig.textureId ~= "" and sig.textureId ~= "" then
-						if liveSig.textureId ~= sig.textureId then compatible = false else score += 8 end
-					elseif liveSig.textureId == "" then
-						-- Do not accept a texture-ambiguous match while the live texture
-						-- is empty; color must provide a reliable discriminator.
-						if not liveSig.vertexColor or not sig.vertexColor
-							or not colorsClose(liveSig.vertexColor, sig.vertexColor) then
-							compatible = false
-						else
-							score += 4
-						end
-					elseif sig.textureId == "" then
+	for templateName, sigs in pairs(cachedChestTemplates) do
+		for _, sig in ipairs(sigs) do
+			if sig.meshId == liveSig.meshId then
+				local score, compatible = 1, true
+				if liveSig.textureId ~= "" and sig.textureId ~= "" then
+					if liveSig.textureId ~= sig.textureId then compatible = false else score += 8 end
+				elseif liveSig.textureId == "" then
+					-- Do not accept a texture-ambiguous match while the live texture
+					-- is empty; color must provide a reliable discriminator.
+					if not liveSig.vertexColor or not sig.vertexColor
+						or not colorsClose(liveSig.vertexColor, sig.vertexColor) then
 						compatible = false
+					else
+						score += 4
 					end
-					if compatible then
-						if liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then score += 2 end
-						if liveSig.vertexColor and sig.vertexColor and colorsClose(liveSig.vertexColor, sig.vertexColor) then score += 1 end
-						if score > bestScore then bestName, bestScore, tied = template.Name, score, false
-						elseif score == bestScore and bestName ~= template.Name then tied = true end
-					end
+				elseif sig.textureId == "" then
+					compatible = false
+				end
+				if compatible then
+					if liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then score += 2 end
+					if liveSig.vertexColor and sig.vertexColor and colorsClose(liveSig.vertexColor, sig.vertexColor) then score += 1 end
+					if score > bestScore then bestName, bestScore, tied = templateName, score, false
+					elseif score == bestScore and bestName ~= templateName then tied = true end
 				end
 			end
 		end
 	end
 	if tied then return nil end
+	if bestName then
+		resolvedChestTypeCache[part] = bestName
+	end
 	return bestName
 end
 
@@ -2480,17 +2492,20 @@ local function isChestTypeSelected(part)
 	return runtime.selectedChestTypes[typeName] == true
 end
 
--- Scan every direct child in the current SandBlocks folder; no near-player radius.
+-- Scan chests in the current SandBlocks folder without re-matching non-chest parts.
 local function findNextChestInCurrentArea(root, excluded)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
 	local nearest, nearestDistance = nil, math.huge
 	for _, child in ipairs(sandFolder:GetDescendants()) do
-		local wasFailed = type(excluded) == "table" and excluded[child] == true
-		if not wasFailed and child:IsA("BasePart") and isLiveChestPart(child) and isChestTypeSelected(child) then
-			local distance = (child.Position - root.Position).Magnitude
-			if distance < nearestDistance then
-				nearest, nearestDistance = child, distance
+		if child:IsA("BasePart") then
+			local wasFailed = type(excluded) == "table" and excluded[child] == true
+			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health")
+				and isLiveChestPart(child) and isChestTypeSelected(child) then
+				local distance = (child.Position - root.Position).Magnitude
+				if distance < nearestDistance then
+					nearest, nearestDistance = child, distance
+				end
 			end
 		end
 	end
@@ -2526,37 +2541,39 @@ local function stableTeleportToChest(chestPart)
 	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not chestPart or not chestPart.Parent then return false end
-
-	-- Stand just above the chest's sand-cell surface. Include half the root-part
-	-- height so the character's collision body starts fully above the surface.
-	local standHeight = (chestPart.Size.Y * 0.5) + hum.HipHeight + (root.Size.Y * 0.5) + 0.18
-	local targetPosition = Vector3.new(chestPart.Position.X, chestPart.Position.Y + standHeight, chestPart.Position.Z)
-	local target = CFrame.new(targetPosition) * root.CFrame.Rotation
-
-	-- Do not anchor the HumanoidRootPart or force Physics state: both can cause
-	-- client/server ownership jitter and repeated falling after a chest teleport.
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
-	hum.Sit = false
-	hum.PlatformStand = false
 	if hum.Health <= 0 then return false end
-	pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-	root.CFrame = target
-	root = getRootPart()
-	if not root then return false end
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
-	task.wait(0.08)
-	if not root.Parent or not char.Parent then return false end
-	-- A final small correction counters immediate physics settling without pinning
-	-- the character in place or changing its normal movement state.
-	local expected = targetPosition
-	if (root.Position - expected).Magnitude > 2.5 then
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.CFrame = target
+
+	restoreCharacterMovementState(char)
+
+	local savedCollide = {}
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			savedCollide[part] = part.CanCollide
+			part.CanCollide = false
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
 	end
-	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
+
+	local _, yRot = root.CFrame:ToEulerAnglesYXZ()
+	local insideCf = CFrame.new(chestPart.Position) * CFrame.Angles(0, yRot, 0)
+
+	pcall(function() char:PivotTo(insideCf) end)
+	if (root.Position - insideCf.Position).Magnitude > 0.5 then
+		root.CFrame = insideCf
+	end
+
+	task.wait(0.06)
+
+	for part, wasCollidable in pairs(savedCollide) do
+		if part and part.Parent then
+			part.CanCollide = wasCollidable
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+
+	if not root.Parent or not char.Parent then return false end
 	pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
 	return true
 end
@@ -2644,7 +2661,7 @@ task.spawn(function()
 			releaseRuntimeLock(chestLockOwner)
 			-- Give normal Auto Dig time to work when no chest is available;
 			-- continue polling so newly spawned chests are picked up automatically.
-			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.65)
+			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.9)
 		else
 			task.wait(0.2)
 		end
