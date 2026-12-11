@@ -34,10 +34,12 @@ end)()
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
 local TIMER_WALK_DELAY_SECONDS = 20
+local ANTI_AFK_INTERVAL_SECONDS = 600
 
 local runtime = {
 	phase = "initializing", active = true,
 	tag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999)),
+	antiAfk = true,
 	autoSell = false, autoUpgrade = false,
 	upgradeCategories = { Shovel = true, Backpack = true, Pet = true },
 	autoDig = false, autoRebirth = false, autoBuyCrate = false, autoOpenCrate = false,
@@ -55,8 +57,8 @@ local runtime = {
 
 if _G.SandHubRuntime then
 	local old = _G.SandHubRuntime
-	old.active, old.autoSell, old.autoUpgrade, old.autoDig, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate =
-		false, false, false, false, false, false, false
+	old.active, old.antiAfk, old.autoSell, old.autoUpgrade, old.autoDig, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate =
+		false, false, false, false, false, false, false, false
 	if type(old.connections) == "table" then
 		for _, conn in ipairs(old.connections) do pcall(function() conn:Disconnect() end) end
 	end
@@ -82,10 +84,8 @@ local function cleanupConns()
 	clearDict(runtime.connections)
 end
 
--- Anti-AFK: send a right-click input every 10 minutes and respond to Roblox's Idled event.
--- The Idled connection is tracked so the existing cleanup routine disconnects it.
 local function performAntiAFK()
-	if not runtime.active then return end
+	if not runtime.active or not runtime.antiAfk then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new(0, 0))
@@ -99,9 +99,9 @@ if player and player.Idled then
 end
 
 task.spawn(function()
-	while runtime.active do
-		task.wait(600)
-		if runtime.active then
+	while runtime.active and _G.SandHubRuntime == runtime do
+		task.wait(ANTI_AFK_INTERVAL_SECONDS)
+		if runtime.active and _G.SandHubRuntime == runtime and runtime.antiAfk then
 			performAntiAFK()
 		end
 	end
@@ -203,58 +203,6 @@ local function activateGuiControl(node)
 	return true
 end
 
-local function closeGiveRewardPopup()
-	local function tryCloseInContainer(giveReward)
-		if not giveReward then return false end
-		local closedAny = false
-		local closeCtrl = giveReward:FindFirstChild("Close") or giveReward:FindFirstChild("Close", true)
-		if closeCtrl then
-			if closeCtrl:IsA("GuiButton") then
-				activateGuiControl(closeCtrl)
-				closedAny = true
-			else
-				for _, d in ipairs(closeCtrl:GetDescendants()) do
-					if d:IsA("GuiButton") then
-						activateGuiControl(d)
-						closedAny = true
-					end
-				end
-				if not closedAny then
-					activateGuiControl(closeCtrl)
-					closedAny = true
-				end
-			end
-		end
-		if giveReward:IsA("GuiObject") and giveReward.Visible then
-			giveReward.Visible = false
-			closedAny = true
-		end
-		return closedAny
-	end
-
-	local deadline = os.clock() + 1.2
-	while runtime.active and os.clock() < deadline do
-		local anyClosed = false
-		for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
-			local popups = rootGui and rootGui:FindFirstChild("Popups")
-			local giveReward = popups and popups:FindFirstChild("GiveReward")
-			if giveReward and tryCloseInContainer(giveReward) then
-				anyClosed = true
-			end
-		end
-		local gr = getGuiRoot({ "Popups", "GiveReward" })
-		if gr and tryCloseInContainer(gr) then
-			anyClosed = true
-		end
-		if anyClosed then
-			task.wait(0.05)
-			return true
-		end
-		task.wait(0.08)
-	end
-	return false
-end
-
 -- UI
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "SandHubUI_" .. runtime.tag
@@ -264,7 +212,7 @@ screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(265, 392)
+mainFrame.Size = UDim2.fromOffset(265, 432)
 mainFrame.Position = UDim2.fromOffset(110, 80)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
 mainFrame.BorderSizePixel = 0
@@ -323,9 +271,13 @@ statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.ZIndex = 4
 statusLabel.Parent = bodyFrame
 
+local lastStatusText = nil
 local function setStatus(value)
+	local formatted = "Status: " .. tostring(value)
+	if formatted == lastStatusText then return end
 	if statusLabel and statusLabel.Parent and runtime.active and _G.SandHubRuntime == runtime then
-		statusLabel.Text = "Status: " .. tostring(value)
+		lastStatusText = formatted
+		statusLabel.Text = formatted
 	end
 end
 
@@ -334,12 +286,14 @@ local function anyToggleEnabled()
 		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
 end
 
-local function createToggle(labelText, yPos, stateKey)
+local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 34)
 	btn.Position = UDim2.fromOffset(10, yPos)
-	btn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-	btn.Text = labelText .. ": OFF"
+	local enabled = defaultEnabled == true or runtime[stateKey] == true
+	runtime[stateKey] = enabled
+	btn.BackgroundColor3 = enabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
+	btn.Text = labelText .. (enabled and ": ON" or ": OFF")
 	btn.TextColor3 = Color3.new(1, 1, 1)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = 13
@@ -357,10 +311,12 @@ local function createToggle(labelText, yPos, stateKey)
 		local cdKey = stateKey .. "CooldownUntil"
 		if runtime[cdKey] ~= nil then runtime[cdKey] = 0 end
 		if stateKey == "autoBuyCrate" then runtime.lastBuyCrateStatus = nil end
-		local enabled = runtime[stateKey]
-		btn.Text = labelText .. (enabled and ": ON" or ": OFF")
-		btn.BackgroundColor3 = enabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-		setStatus(anyToggleEnabled() and "Active" or "Idle")
+		local nowEnabled = runtime[stateKey]
+		btn.Text = labelText .. (nowEnabled and ": ON" or ": OFF")
+		btn.BackgroundColor3 = nowEnabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
+		if stateKey ~= "antiAfk" then
+			setStatus(anyToggleEnabled() and "Active" or "Idle")
+		end
 	end))
 end
 
@@ -397,27 +353,28 @@ local function createUpgradeSubToggle(labelText, categoryKey, yPos)
 	end))
 end
 
-createToggle("Auto Sell", 28, "autoSell")
-createToggle("Auto Upgrade", 68, "autoUpgrade")
-createUpgradeSubToggle("Shovel", "Shovel", 106)
-createUpgradeSubToggle("Backpack", "Backpack", 106)
-createUpgradeSubToggle("Pets", "Pet", 136)
-createToggle("Auto Dig", 170, "autoDig")
-createToggle("Auto Rebirth", 210, "autoRebirth")
-createToggle("Auto Buy Crate", 250, "autoBuyCrate")
-createToggle("Auto Open Crate", 290, "autoOpenCrate")
+createToggle("Anti-AFK", 28, "antiAfk", true)
+createToggle("Auto Sell", 68, "autoSell", false)
+createToggle("Auto Upgrade", 108, "autoUpgrade", false)
+createUpgradeSubToggle("Shovel", "Shovel", 146)
+createUpgradeSubToggle("Backpack", "Backpack", 146)
+createUpgradeSubToggle("Pets", "Pet", 176)
+createToggle("Auto Dig", 210, "autoDig", false)
+createToggle("Auto Rebirth", 250, "autoRebirth", false)
+createToggle("Auto Buy Crate", 290, "autoBuyCrate", false)
+createToggle("Auto Open Crate", 330, "autoOpenCrate", false)
 
 local isMinimized = false
 trackConn(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
 	bodyFrame.Visible = not isMinimized
-	mainFrame.Size = isMinimized and UDim2.fromOffset(265, 34) or UDim2.fromOffset(265, 392)
+	mainFrame.Size = isMinimized and UDim2.fromOffset(265, 34) or UDim2.fromOffset(265, 432)
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
 trackConn(closeBtn.MouseButton1Click:Connect(function()
-	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
-		false, false, false, false, false, false, false
+	runtime.active, runtime.antiAfk, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
+		false, false, false, false, false, false, false, false
 	cleanupConns()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -787,7 +744,6 @@ local function readCurrentTimerSeconds()
 end
 
 local function getSandBlockParts()
-	-- Rebuild at most every 2 seconds; discard removed parts while using the cache.
 	local now = os.clock()
 	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
 		local valid = {}
@@ -928,6 +884,16 @@ end
 
 local reEquipDigToolAfterRebirth
 
+local function hasDigToolEquipped(char)
+	if not char then return false end
+	for _, c in ipairs(char:GetChildren()) do
+		if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
+			return true
+		end
+	end
+	return false
+end
+
 local digRayParams = RaycastParams.new()
 digRayParams.FilterType = Enum.RaycastFilterType.Exclude
 digRayParams.IgnoreWater = true
@@ -943,8 +909,8 @@ local function performAutoDig()
 		end
 	end
 	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
-		runtime.digToolEquipRetryUntil = os.clock() + 3.0
-		reEquipDigToolAfterRebirth(4.0)
+		runtime.digToolEquipRetryUntil = os.clock() + 1.0
+		reEquipDigToolAfterRebirth(5.0)
 		char = player.Character
 		root = getRootPart()
 		if not char or not root then return false, "No character" end
@@ -1026,13 +992,8 @@ reEquipDigToolAfterRebirth = function(maxWait)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
 
-		-- Only a tool with RemoteClick is considered a usable digging tool.
-		if char then
-			for _, equipped in ipairs(char:GetChildren()) do
-				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then
-					return true
-				end
-			end
+		if hasDigToolEquipped(char) then
+			return true
 		end
 
 		if char and hum and backpack then
@@ -1043,27 +1004,35 @@ reEquipDigToolAfterRebirth = function(maxWait)
 					break
 				end
 			end
+			if not candidate then
+				for _, item in ipairs(backpack:GetChildren()) do
+					if item:IsA("Tool") then
+						candidate = item
+						break
+					end
+				end
+			end
 
-			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
+			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.2 then
 				lastAttemptAt = os.clock()
 				pcall(function()
 					hum:EquipTool(candidate)
 				end)
 
-				-- EquipTool and replication are asynchronous; wait for this exact tool.
 				local equipEnd = math.min(deadline, os.clock() + 1.0)
 				while runtime.active and os.clock() < equipEnd do
 					local currentChar = player.Character
-					if currentChar and candidate.Parent == currentChar
-						and candidate:FindFirstChild("RemoteClick", true) then
-						return true
+					if currentChar and candidate.Parent == currentChar then
+						if candidate:FindFirstChild("RemoteClick", true) or hasDigToolEquipped(currentChar) then
+							return true
+						end
 					end
-					task.wait(0.08)
+					task.wait(0.06)
 				end
 			end
 		end
 
-		task.wait(0.15)
+		task.wait(0.12)
 	end
 
 	return false
@@ -1073,7 +1042,7 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
-		if runtime.autoUpgrade or runtime.autoRebirth then
+		if runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig then
 			local latestShovel = runtime.latestBoughtItem.Shovel
 			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
 				return
@@ -1094,6 +1063,13 @@ end
 if player:FindFirstChildOfClass("Backpack") then hookBackpackInstantEquip(player:FindFirstChildOfClass("Backpack")) end
 trackConn(player.ChildAdded:Connect(function(c)
 	if runtime.active and c:IsA("Backpack") then hookBackpackInstantEquip(c) end
+end))
+
+trackConn(player.CharacterAdded:Connect(function()
+	if not runtime.active then return end
+	task.spawn(function()
+		reEquipDigToolAfterRebirth(10.0)
+	end)
 end))
 
 local SKIP_UPGRADE_ITEMS = {
@@ -1344,7 +1320,6 @@ local function tryUpgradeSmart()
 	if ok then
 		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
-		-- A previous "not owned" answer must not hide the result of this purchase.
 		runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
 		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
 			runtime.ownedCache[string.lower(chosen.name)] = true
@@ -1376,7 +1351,7 @@ local function tryRebirth(coins)
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
 			local equipped = reEquipDigToolAfterRebirth(12.0)
-			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 1.0)
+			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 0.5)
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
@@ -1411,6 +1386,10 @@ task.spawn(function()
 		if runtime.autoDig and not runtime.busy then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
+				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
+					runtime.digToolEquipRetryUntil = now + 0.75
+					reEquipDigToolAfterRebirth(3.0)
+				end
 				local dug, digErr = performAutoDig()
 				if dug then
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
