@@ -298,7 +298,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.18"
+titleBar.Text = "SAND AUTO HUB v6.19"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -1203,7 +1203,11 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
--- Auto Dig: STRICTLY directly beneath the player's feet
+-- Auto Dig: smooth, low-overhead detection directly beneath the player's feet
+local digRayParams = RaycastParams.new()
+digRayParams.FilterType = Enum.RaycastFilterType.Exclude
+digRayParams.IgnoreWater = true
+
 local function getEquippedDigRemote()
 	local char = player.Character
 	if not char then return nil, nil end
@@ -1223,32 +1227,30 @@ local function findDigTargetUnderPlayer()
 	local root = getRootPart()
 	if not char or not root then return nil end
 
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = { char }
-	rayParams.IgnoreWater = true
-
-	local rayResult = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), rayParams)
+	digRayParams.FilterDescendantsInstances = { char }
+	local rayResult = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
 	if rayResult and rayResult.Instance and rayResult.Instance:IsA("BasePart") then
 		return rayResult.Instance
 	end
 
-	if typeof(getnilinstances) == "function" then
+	local sandBlocksFolder = workspace:FindFirstChild("SandBlocks")
+	if sandBlocksFolder then
 		local bestPart
-		local bestYDiff = math.huge
-		pcall(function()
-			for _, obj in ipairs(getnilinstances()) do
-				if obj:IsA("BasePart") and obj.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-					local dx = math.abs(obj.Position.X - root.Position.X)
-					local dz = math.abs(obj.Position.Z - root.Position.Z)
-					local dy = root.Position.Y - obj.Position.Y
-					if dx <= 3.0 and dz <= 3.0 and dy >= 0 and dy <= 10.0 and dy < bestYDiff then
-						bestYDiff = dy
-						bestPart = obj
+		local bestDist = 7.5
+		for _, part in ipairs(sandBlocksFolder:GetChildren()) do
+			if part:IsA("BasePart") then
+				local dx = math.abs(part.Position.X - root.Position.X)
+				local dz = math.abs(part.Position.Z - root.Position.Z)
+				local dy = root.Position.Y - part.Position.Y
+				if dx <= 3.5 and dz <= 3.5 and dy >= -1.0 and dy <= 10.0 then
+					local d = math.abs(dy)
+					if d < bestDist then
+						bestDist = d
+						bestPart = part
 					end
 				end
 			end
-		end)
+		end
 		if bestPart then
 			return bestPart
 		end
@@ -1952,7 +1954,7 @@ task.spawn(function()
 						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 							setStatus("Digging under you")
 						end
-						runtime.digCooldownUntil = now + 0.15
+						runtime.digCooldownUntil = now + 0.16
 					else
 						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 							setStatus("Dig: " .. tostring(digErr))
@@ -1961,7 +1963,7 @@ task.spawn(function()
 					end
 				end
 			end
-			task.wait(0.08)
+			task.wait(0.1)
 		else
 			task.wait(0.15)
 		end
