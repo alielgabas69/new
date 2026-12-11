@@ -35,6 +35,8 @@ local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
 local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
 local TIMER_WALK_DELAY_SECONDS = 5
+local MAX_SAND_SEARCH_DISTANCE = 150
+local MAX_SAND_TP_FALLBACK_DISTANCE = 120
 local ANTI_AFK_INTERVAL_SECONDS = 600
 
 local runtime = {
@@ -48,7 +50,7 @@ local runtime = {
 	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
-	timerPauseActive = false,
+	lastTimerChangedAt = 0, timerPauseActive = false,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
 	sandPartCache = nil, sandPartCacheAt = 0,
@@ -656,64 +658,95 @@ local function walkToSandBlock(aboveSandCf)
 	local function distanceTo(goal, root)
 		return (Vector3.new(goal.X, 0, goal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 	end
+	local function isNearGoal3D(goal, root, maxDist)
+		return (goal - root.Position).Magnitude <= maxDist
+	end
 	local function moveAndWait(goal, timeout)
 		local _, root, hum = getLiveCharacter()
 		if not root or not hum then return false end
+		local finished = false
+		local moveConn
+		moveConn = hum.MoveToFinished:Connect(function()
+			finished = true
+		end)
 		hum:MoveTo(goal)
 		local deadline = os.clock() + timeout
 		while runtime.active and runtime.phase == "timer_return" and os.clock() < deadline do
 			local _, currentRoot = getLiveCharacter()
-			if not currentRoot then return false end
-			if distanceTo(goal, currentRoot) <= 3.5 then return true end
-			task.wait(0.1)
+			if not currentRoot then
+				if moveConn then moveConn:Disconnect() end
+				return false
+			end
+			if distanceTo(goal, currentRoot) <= 3.5 then
+				if moveConn then moveConn:Disconnect() end
+				return true
+			end
+			if finished then break end
+			task.wait(0.08)
 		end
+		if moveConn then moveConn:Disconnect() end
 		local _, finalRoot = getLiveCharacter()
 		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= 4.5
 	end
 
 	local _, root = getLiveCharacter()
 	if not root then return false end
+	if not isNearGoal3D(standGoal, root, MAX_SAND_SEARCH_DISTANCE) then
+		setStatus("SandBlock too far to walk")
+		return false
+	end
 	if distanceTo(standGoal, root) <= 4.0 then return true end
 	setStatus("Walking to nearest SandBlock...")
 
 	-- Recalculate the route if a waypoint is blocked or the character has just respawned.
-	for attempt = 1, 3 do
+	for attempt = 1, 2 do
 		if not runtime.active or runtime.phase ~= "timer_return" then return false end
 		local _, currentRoot = getLiveCharacter()
 		if not currentRoot then
-			task.wait(0.25)
+			task.wait(0.2)
 		else
+			if not isNearGoal3D(standGoal, currentRoot, MAX_SAND_SEARCH_DISTANCE) then
+				setStatus("SandBlock too far")
+				return false
+			end
 			local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
 			local pathOk = pcall(function() path:ComputeAsync(currentRoot.Position, standGoal) end)
-			local reachedByPath = false
 			if pathOk and path.Status == Enum.PathStatus.Success then
 				local waypoints = path:GetWaypoints()
-				reachedByPath = true
 				for i = 2, #waypoints do
 					if not runtime.active or runtime.phase ~= "timer_return" then return false end
 					local _, liveRoot, liveHum = getLiveCharacter()
-					if not liveRoot or not liveHum then reachedByPath = false; break end
+					if not liveRoot or not liveHum then break end
 					local wp = waypoints[i]
 					if wp.Action == Enum.PathWaypointAction.Jump then liveHum.Jump = true end
-					local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
-					if not moveAndWait(wp.Position, timeout) then reachedByPath = false; break end
+					local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 10, 2.5, 6)
+					if not moveAndWait(wp.Position, timeout) then break end
 				end
-			else
-				reachedByPath = false
 			end
 
 			local _, afterPathRoot = getLiveCharacter()
 			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then return true end
 
-			-- Direct MoveTo fallback also runs when pathfinding cannot produce a route.
-			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 6, 8, 18)
+			-- Direct MoveTo fallback when pathfinding cannot produce or complete a route.
+			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 8, 5, 10)
 			if moveAndWait(standGoal, directTimeout) then return true end
 		end
-		task.wait(0.35)
+		task.wait(0.25)
 	end
 
+	-- Safe TP fallback only if the SandBlock is confirmed close to the player's current position.
 	local _, finalRoot = getLiveCharacter()
-	return finalRoot ~= nil and distanceTo(standGoal, finalRoot) <= 6.0
+	if not finalRoot then return false end
+	if distanceTo(standGoal, finalRoot) <= 6.0 then
+		return true
+	end
+	if isNearGoal3D(standGoal, finalRoot, MAX_SAND_TP_FALLBACK_DISTANCE) then
+		setStatus("Walk blocked - short TP to nearby SandBlock...")
+		return moveToCFrameSafe(aboveSandCf, 2.5)
+	end
+
+	setStatus("SandBlock too far for TP fallback")
+	return false
 end
 
 local function findNearestSellHut(originPos)
@@ -812,14 +845,14 @@ local function getSandBlockParts()
 	return parts
 end
 
-local function findAboveNearestSandBlock(currentPos)
+local function findAboveNearestSandBlock(currentPos, maxDist)
 	if not currentPos then return nil end
 	local parts = getSandBlockParts()
-	local nearest, bestDist = nil, math.huge
+	local nearest, bestDist = nil, maxDist or MAX_SAND_SEARCH_DISTANCE
 	for _, p in ipairs(parts) do
 		if p and p.Parent then
 			local dist = (p.Position - currentPos).Magnitude
-			if dist < bestDist then bestDist, nearest = dist, p end
+			if dist <= bestDist then bestDist, nearest = dist, p end
 		end
 	end
 	if not nearest then return nil end
@@ -829,7 +862,12 @@ end
 local function runBackgroundTimerReturn()
 	local now = os.clock()
 	local secs = readCurrentTimerSeconds()
+	local prevSecs = runtime.lastTimerSeconds
+
 	if secs ~= nil and secs > 0 then
+		if prevSecs ~= secs then
+			runtime.lastTimerChangedAt = now
+		end
 		runtime.lastTimerSeconds = secs
 		runtime.timerTriggeredThisCycle = false
 		if secs <= TIMER_PAUSE_BEFORE_ZERO_SECONDS and not runtime.timerPauseActive then
@@ -841,55 +879,66 @@ local function runBackgroundTimerReturn()
 			local r = getRootPart()
 			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
 		end
-		return
 	end
 
-	local hitZero = (secs ~= nil and secs <= 0) or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
+	local droppedFromActiveTimer = (prevSecs ~= nil and prevSecs > 0 and prevSecs <= 10)
+		and ((secs ~= nil and secs <= 0) or secs == nil)
+	local stalledNearZero = (secs ~= nil and secs > 0 and secs <= 2.0 and runtime.lastTimerChangedAt > 0 and (now - runtime.lastTimerChangedAt) >= 2.2)
+	local hitZero = (secs ~= nil and secs <= 0) or droppedFromActiveTimer or stalledNearZero
+
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
 		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
 		runtime.lastTimerSeconds = nil
+		runtime.lastTimerChangedAt = 0
 		runtime.timerPauseActive = true
 		runtime.phase = "timer_return"
 
-		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
-		while runtime.active and os.clock() < waitEnd do
-			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s after teleport before sand walk...")
-			task.wait(0.1)
-		end
-
-		-- Give the teleport a moment to finish and reacquire the live character before walking.
-		local characterReadyEnd = os.clock() + 8.0
-		while runtime.active and os.clock() < characterReadyEnd do
-			local char = player.Character
-			local root = getRootPart()
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if root and hum and hum.Health > 0 then break end
-			task.wait(0.2)
-		end
-
-		-- The SandBlocks may have regenerated during the teleport; discard the old cache.
-		runtime.sandPartCache = nil
-		local aboveSandCf
-		local searchEnd = os.clock() + 12.0
-		while runtime.active and os.clock() < searchEnd do
-			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
-			if aboveSandCf then break end
-			task.wait(0.25)
-		end
-
-		if runtime.active and aboveSandCf then
-			if walkToSandBlock(aboveSandCf) then
-				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Walked to nearest SandBlock")
-			else
-				setStatus("Could not reach SandBlock")
+		local okCycle = pcall(function()
+			local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+			while runtime.active and os.clock() < waitEnd do
+				setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s after teleport before sand walk...")
+				task.wait(0.1)
 			end
-		elseif runtime.active then
-			setStatus("No SandBlocks part found")
-		end
 
+			-- Wait briefly for the live character after teleport before searching nearby sand.
+			local characterReadyEnd = os.clock() + 5.0
+			while runtime.active and os.clock() < characterReadyEnd do
+				local char = player.Character
+				local root = getRootPart()
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if root and hum and hum.Health > 0 then break end
+				task.wait(0.15)
+			end
+
+			-- Discard stale cache and search only within MAX_SAND_SEARCH_DISTANCE of the live character.
+			runtime.sandPartCache = nil
+			local aboveSandCf
+			local searchEnd = os.clock() + 6.0
+			while runtime.active and os.clock() < searchEnd do
+				local r = getRootPart()
+				if r then
+					aboveSandCf = findAboveNearestSandBlock(r.Position, MAX_SAND_SEARCH_DISTANCE)
+					if aboveSandCf then break end
+				end
+				task.wait(0.2)
+			end
+
+			if runtime.active and aboveSandCf then
+				if walkToSandBlock(aboveSandCf) then
+					runtime.savedDigPosition = aboveSandCf.Position
+					setStatus("Reached nearby SandBlock")
+				else
+					setStatus("Could not reach nearby SandBlock")
+				end
+			elseif runtime.active then
+				setStatus("No nearby SandBlock within " .. tostring(MAX_SAND_SEARCH_DISTANCE) .. " studs")
+			end
+		end)
+
+		if not okCycle then
+			setStatus("Timer return interrupted")
+		end
 		runtime.timerPauseActive = false
 		runtime.phase = "idle"
 	elseif secs == nil or secs > 0 then
@@ -1425,13 +1474,13 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Timer watcher: pause 5 seconds before 0:00, wait 5 seconds after 0:00, then walk to nearest SandBlock
+-- Timer watcher: pause 5 seconds before 0:00, wait 5 seconds after 0:00, then walk to nearby SandBlock (short TP fallback only if nearby)
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
 		pcall(runBackgroundTimerReturn)
-		task.wait(0.2)
+		task.wait(0.15)
 	end
 end)
 
