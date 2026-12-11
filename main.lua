@@ -46,8 +46,20 @@ end
 
 local uiParent = resolveUiParent()
 
+-- Hard-stop any previous SandHub instance before starting
 if _G.SandHubRuntime then
 	_G.SandHubRuntime.active = false
+	_G.SandHubRuntime.autoSell = false
+	_G.SandHubRuntime.autoUpgrade = false
+	_G.SandHubRuntime.autoDig = false
+	_G.SandHubRuntime.autoRebirth = false
+	_G.SandHubRuntime.autoBuyCrate = false
+	_G.SandHubRuntime.autoOpenCrate = false
+	if type(_G.SandHubRuntime.connections) == "table" then
+		for _, conn in ipairs(_G.SandHubRuntime.connections) do
+			pcall(function() conn:Disconnect() end)
+		end
+	end
 end
 
 for _, container in ipairs({uiParent, playerGui, CoreGui}) do
@@ -80,6 +92,7 @@ local runtime = {
 	autoRebirth = false,
 	autoBuyCrate = false,
 	autoOpenCrate = false,
+	lastBuyCrateStatus = nil,
 	capturedBuyArgs = nil,
 	capturedOpenArgs = nil,
 	backpackFullSignal = false,
@@ -370,6 +383,7 @@ local function createToggle(labelText, yPos, stateKey)
 			runtime.rebirthCooldownUntil = 0
 		elseif stateKey == "autoBuyCrate" then
 			runtime.buyCrateCooldownUntil = 0
+			runtime.lastBuyCrateStatus = nil
 		elseif stateKey == "autoOpenCrate" then
 			runtime.openCrateCooldownUntil = 0
 		end
@@ -671,26 +685,32 @@ end
 local function performAutoBuyCrate()
 	local canAfford, _, _, failReason = hasEnoughRubiesForCrate()
 	if not canAfford then
+		runtime.lastBuyCrateStatus = failReason
 		return false, failReason
 	end
 
 	local amountBefore = getTier6HatAmount()
-	setStatus("Buying crate via remote...")
+	runtime.lastBuyCrateStatus = "Buying crate via remote..."
+	setStatus(runtime.lastBuyCrateStatus)
 
 	if invokeOrFireBuyCrateRemote() then
 		local waitRemoteDeadline = os.clock() + 0.65
 		while runtime.active and os.clock() < waitRemoteDeadline do
 			local amountAfter = getTier6HatAmount()
 			if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
-				return true, "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+				local okMsg = "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+				runtime.lastBuyCrateStatus = okMsg
+				return true, okMsg
 			end
 			task.wait(0.08)
 		end
-		return true, "Fired BuyCrate"
+		runtime.lastBuyCrateStatus = "Fired BuyCrate"
+		return true, runtime.lastBuyCrateStatus
 	end
 
 	local canAffordFallback, _, _, fallbackReason = hasEnoughRubiesForCrate()
 	if not canAffordFallback then
+		runtime.lastBuyCrateStatus = fallbackReason
 		return false, fallbackReason
 	end
 
@@ -699,13 +719,15 @@ local function performAutoBuyCrate()
 	if checkoutBtn or promptYes then
 		activateGuiControl(checkoutBtn)
 		activateGuiControl(promptYes)
-		return true, "Sent crate purchase"
+		runtime.lastBuyCrateStatus = "Sent crate purchase"
+		return true, runtime.lastBuyCrateStatus
 	end
 
-	return false, "BuyCrate remote missing"
+	runtime.lastBuyCrateStatus = "BuyCrate remote missing"
+	return false, runtime.lastBuyCrateStatus
 end
 
--- Separate Auto Open Crate logic (kept intact from working flow)
+-- Separate Auto Open Crate logic
 local function fireCrateRemote(remote, packedArgs)
 	if not remote then return false, "Remote missing" end
 	return pcall(function()
@@ -1886,12 +1908,12 @@ task.spawn(function()
 				if root then
 					local dug, digErr = performAutoDig()
 					if dug then
-						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" then
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 							setStatus("Digging under you")
 						end
 						runtime.digCooldownUntil = now + 0.15
 					else
-						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" then
+						if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 							setStatus("Dig: " .. tostring(digErr))
 						end
 						runtime.digCooldownUntil = now + 0.5
@@ -1973,6 +1995,8 @@ task.spawn(function()
 				runtime.buyCrateCooldownUntil = okBuy and (os.clock() + 0.35) or (os.clock() + 1.0)
 				runtime.phase = "idle"
 				runtime.busy = false
+			elseif runtime.autoBuyCrate and not runtime.busy and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
+				setStatus(runtime.lastBuyCrateStatus)
 			end
 
 			-- Priority 6: Separate Auto Open Crate
@@ -1988,7 +2012,7 @@ task.spawn(function()
 
 			if runtime.phase ~= "timer_return" and not runtime.busy and not anyToggleEnabled() then
 				setStatus("Idle")
-			elseif runtime.phase ~= "timer_return" and not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() then
+			elseif runtime.phase ~= "timer_return" and not runtime.busy and not runtime.autoDig and runtime.autoSell and not isBackpackFull() and not runtime.autoBuyCrate then
 				setStatus("Auto Sell: Ready")
 			end
 		end)
