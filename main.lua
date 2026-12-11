@@ -1118,16 +1118,11 @@ bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebi
 local chestsSection = createCollapsibleSection(chestsPage, "Chest Automation", 1)
 bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs selected chest types throughout this SandBlocks area", 2, "autoDigChests")
 
--- Chest type selection is populated from the game's actual ReplicatedStorage.Chests folder.
+-- Only expose the two chest types requested: Alien Chest and Amethyst Chest.
 local chestTemplatesFolder = ReplicatedStorage:FindFirstChild("Chests")
-local chestTypeNames = {}
-if chestTemplatesFolder then
-	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
-		if template:IsA("Folder") or template:IsA("Model") then
-			table.insert(chestTypeNames, template.Name)
-			runtime.selectedChestTypes[template.Name] = runtime.selectedChestTypes[template.Name] ~= false
-		end
-	end
+local chestTypeNames = { "Alien Chest", "Amethyst Chest" }
+for _, chestTypeName in ipairs(chestTypeNames) do
+	runtime.selectedChestTypes[chestTypeName] = runtime.selectedChestTypes[chestTypeName] ~= false
 end
 table.sort(chestTypeNames)
 local chestTypesSection = createCollapsibleSection(chestsPage, "Chest Type Selection", 3)
@@ -2331,28 +2326,37 @@ local function isLiveChestPart(part)
 end
 
 local function getChestTypeName(part)
-	local marker = part and part:FindFirstChild("Chest")
-	if not marker then return nil end
-	local markerValue = marker.Value
-	local markerText = tostring(markerValue)
-	if typeof(markerValue) == "Instance" then markerText = markerValue.Name end
-	local templates = chestTemplatesFolder or ReplicatedStorage:FindFirstChild("Chests")
-	if not templates then return nil end
-	for _, template in ipairs(templates:GetChildren()) do
-		local templateMarker = template:FindFirstChild("Chest", true)
-		if templateMarker and templateMarker:IsA("ValueBase") then
-			local templateValue = templateMarker.Value
-			local templateText = typeof(templateValue) == "Instance" and templateValue.Name or tostring(templateValue)
-			if markerText == templateText or markerText == template.Name or markerText == template.Name:gsub(" Chest$", "") then
-				return template.Name
-			end
-		end
+	-- In live SandBlocks, the child named "Chest" is a SpecialMesh, not a
+	-- ValueBase. Never read .Value from it. Match its mesh signature against
+	-- the corresponding chest template instead.
+	local liveMesh = part and part:FindFirstChild("Chest")
+	if not liveMesh then return nil end
+	local liveMeshId, liveTextureId
+	if liveMesh:IsA("SpecialMesh") then
+		liveMeshId, liveTextureId = liveMesh.MeshId, liveMesh.TextureId
+	elseif liveMesh:IsA("MeshPart") then
+		liveMeshId, liveTextureId = liveMesh.MeshId, liveMesh.TextureID
+	else
+		return nil
 	end
-	-- Some game versions store the chest type as a string directly on the marker.
-	for _, template in ipairs(templates:GetChildren()) do
-		local shortName = template.Name:gsub(" Chest$", "")
-		if string.lower(markerText) == string.lower(template.Name) or string.lower(markerText) == string.lower(shortName) then
-			return template.Name
+	if not chestTemplatesFolder then return nil end
+	for _, typeName in ipairs({ "Alien Chest", "Amethyst Chest" }) do
+		local template = chestTemplatesFolder:FindFirstChild(typeName)
+		if template then
+			for _, descendant in ipairs(template:GetDescendants()) do
+				if descendant.Name == "Chest" then
+					local templateMeshId, templateTextureId
+					if descendant:IsA("SpecialMesh") then
+						templateMeshId, templateTextureId = descendant.MeshId, descendant.TextureId
+					elseif descendant:IsA("MeshPart") then
+						templateMeshId, templateTextureId = descendant.MeshId, descendant.TextureID
+					end
+					if templateMeshId and templateMeshId ~= "" and liveMeshId == templateMeshId
+						and (liveTextureId == templateTextureId or liveTextureId == "" or templateTextureId == "") then
+						return typeName
+					end
+				end
+			end
 		end
 	end
 	return nil
@@ -2430,12 +2434,14 @@ local function stableTeleportToChest(chestPart)
 	return true
 end
 
-local function restoreChestStartPosition()
+local function restoreChestStartPosition(keepSaved)
 	local saved = runtime.chestReturnCFrame
 	if not saved then return end
-	runtime.chestReturnCFrame = nil
+	if not keepSaved then runtime.chestReturnCFrame = nil end
 	local root = getRootPart()
 	if not root then return end
+	-- Avoid repeatedly snapping the character when already back at the saved spot.
+	if (root.Position - saved.Position).Magnitude <= 2 then return end
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
 	root.Anchored = true
@@ -2468,7 +2474,10 @@ task.spawn(function()
 				local chestPart = findNextChestInCurrentArea(root, failedTargets)
 				if not chestPart then
 					if next(failedTargets) ~= nil then clearDict(failedTargets) end
-					setStatus("Chest Dig: no selected chests in this area")
+					if runtime.autoDigChests and runtime.chestReturnCFrame then
+						restoreChestStartPosition(true)
+					end
+					setStatus(runtime.autoDig and "Digging under you" or "Chest Dig: waiting for selected chests")
 					return
 				end
 				if not stableTeleportToChest(chestPart) then return end
@@ -2502,7 +2511,7 @@ task.spawn(function()
 			if not runtime.autoDigChests then
 				restoreChestStartPosition()
 			end
-			task.wait(0.15)
+			task.wait((runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.busy) and 0.65 or 0.15)
 		else
 			if not runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.chestWorkerActive then
 				restoreChestStartPosition()
@@ -2515,7 +2524,7 @@ end)
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDig and not runtime.autoDigChests and not runtime.busy then
+		if runtime.autoDig and not runtime.busy then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				local dug, digErr = performAutoDig()
