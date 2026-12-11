@@ -20,7 +20,7 @@ local CONFIG = {
 	DEFAULT_CRATE_COST_RUBIES = 1500,
 	TARGET_CRATE_NAME = "Tier6Hat",
 	TIMER_WALK_DELAY_SECONDS = 20,
-	ANTI_AFK_INTERVAL = 600,
+	ANTI_AFK_INTERVAL = 60,
 	DIG_COOLDOWN_SUCCESS = 0.25,
 	DIG_COOLDOWN_FAIL = 0.5,
 	OWNERSHIP_CACHE_TTL = 8.0,
@@ -58,7 +58,10 @@ local runtime = {
 	autoRebirth = false,
 	autoBuyCrate = false,
 	autoOpenCrate = false,
-	antiAFK = false,
+	antiAFK = true,
+	selectedChestTypes = {},
+	chestReturnCFrame = nil,
+	chestWorkerActive = false,
 	guiToggleKey = Enum.KeyCode.LeftControl,
 	waitingForGuiKey = false,
 	statusText = "Idle",
@@ -171,18 +174,32 @@ trackConn(player.CharacterAdded:Connect(function(newChar)
 	restoreCharacterMovementState(newChar)
 end))
 
--- Anti-AFK
+-- Anti-AFK: enabled by default; the Control toggle remains the user's override.
 local function performAntiAFK()
-	if not runtime.active or not runtime.antiAFK then return end
+	if not runtime.active or not runtime.antiAFK or _G.SandHubRuntime ~= runtime then return false end
+	local worked = false
 	pcall(function()
 		VirtualUser:CaptureController()
-		VirtualUser:ClickButton2(Vector2.new(0, 0))
+		local camera = workspace.CurrentCamera
+		local cameraCFrame = camera and camera.CFrame or CFrame.new()
+		VirtualUser:Button2Down(Vector2.new(0, 0), cameraCFrame)
+		task.wait(0.08)
+		VirtualUser:Button2Up(Vector2.new(0, 0), cameraCFrame)
+		worked = true
 	end)
+	if not worked then
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new(0, 0))
+			worked = true
+		end)
+	end
+	return worked
 end
 
 if player and player.Idled then
 	trackConn(player.Idled:Connect(function()
-		performAntiAFK()
+		if runtime.antiAFK then performAntiAFK() end
 	end))
 end
 
@@ -1064,6 +1081,30 @@ local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, state
 			if not enabled then
 				runtime.digCooldownUntil = 0
 			end
+		elseif stateKey == "autoDigChests" then
+			if enabled then
+				local root = getRootPart()
+				runtime.chestReturnCFrame = root and root.CFrame or nil
+			else
+				-- The chest worker restores the saved position after it exits its dig loop.
+				if not runtime.chestWorkerActive and runtime.chestReturnCFrame then
+					local saved = runtime.chestReturnCFrame
+					runtime.chestReturnCFrame = nil
+					task.defer(function()
+						local root = getRootPart()
+						if root and not runtime.autoDigChests then
+							root.AssemblyLinearVelocity = Vector3.zero
+							root.AssemblyAngularVelocity = Vector3.zero
+							root.Anchored = true
+							root.CFrame = saved
+							 task.wait(0.08)
+							root.Anchored = false
+							local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+							if hum then hum:ChangeState(Enum.HumanoidStateType.Running) end
+						end
+					end)
+				end
+			end
 		end
 		setStatus(anyToggleEnabled() and "Active" or "Idle")
 	end)
@@ -1075,7 +1116,39 @@ bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebi
 
 -- CHESTS TAB
 local chestsSection = createCollapsibleSection(chestsPage, "Chest Automation", 1)
-bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs chests in your current SandBlocks area", 2, "autoDigChests")
+bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs selected chest types throughout this SandBlocks area", 2, "autoDigChests")
+
+-- Chest type selection is populated from the game's actual ReplicatedStorage.Chests folder.
+local chestTemplatesFolder = ReplicatedStorage:FindFirstChild("Chests")
+local chestTypeNames = {}
+if chestTemplatesFolder then
+	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
+		if template:IsA("Folder") or template:IsA("Model") then
+			table.insert(chestTypeNames, template.Name)
+			runtime.selectedChestTypes[template.Name] = runtime.selectedChestTypes[template.Name] ~= false
+		end
+	end
+end
+table.sort(chestTypeNames)
+local chestTypesSection = createCollapsibleSection(chestsPage, "Chest Type Selection", 3)
+if #chestTypeNames == 0 then
+	local noTypes = Instance.new("TextLabel")
+	noTypes.LayoutOrder = 1
+	noTypes.Size = UDim2.new(1, 0, 0, 34)
+	noTypes.BackgroundTransparency = 1
+	noTypes.Text = "No chest templates found"
+	noTypes.TextColor3 = THEME.TextSecondary
+	noTypes.Font = Enum.Font.Gotham
+	noTypes.TextSize = 12
+	noTypes.Parent = chestsPage
+	chestTypesSection.register(noTypes)
+else
+	for index, chestTypeName in ipairs(chestTypeNames) do
+		addToggleCard(chestsPage, chestTypesSection, chestTypeName, "Allow Auto Dig Chests to target this type", index, runtime.selectedChestTypes[chestTypeName], function(enabled)
+			runtime.selectedChestTypes[chestTypeName] = enabled
+		end)
+	end
+end
 
 -- CRATES TAB
 local cratesSection = createCollapsibleSection(cratesPage, "Crate Automation", 1)
@@ -1103,7 +1176,7 @@ end)
 
 -- CONTROL TAB
 local controlSection = createCollapsibleSection(controlPage, "Character & Safety", 1)
-addToggleCard(controlPage, controlSection, "Anti-AFK", "Prevents idle timeout while enabled", 2, runtime.antiAFK, function(enabled)
+addToggleCard(controlPage, controlSection, "Anti-AFK", "Always on by default; turn off here whenever you choose", 2, runtime.antiAFK, function(enabled)
 	runtime.antiAFK = enabled
 	setStatus(enabled and "Anti-AFK enabled" or "Anti-AFK disabled")
 end)
@@ -2241,125 +2314,202 @@ task.spawn(function()
 	end
 end)
 
--- Chest detection: live chests are coordinate-named BaseParts directly under
+-- Chest detection: live chest parts are coordinate-named BaseParts directly under
 -- Workspace.SandBlocks, with Chest and Health children (confirmed from Explorer).
-local CHEST_SCAN_RADIUS = 85
-local CHEST_MAX_VERTICAL_DELTA = 28
 local CHEST_DIG_INTERVAL = 0.22
+local CHEST_NO_PROGRESS_TIMEOUT = 8
 
 local function isLiveChestPart(part)
-    if not part or not part:IsA("BasePart") or not part.Parent then return false end
-    local sandFolder = workspace:FindFirstChild("SandBlocks")
-    if not sandFolder or part.Parent ~= sandFolder then return false end
-    local chestMarker = part:FindFirstChild("Chest")
-    local health = part:FindFirstChild("Health")
-    if not chestMarker or not health or not health:IsA("ValueBase") then return false end
-    local hp = tonumber(health.Value)
-    return hp ~= nil and hp > 0
+	if not part or not part:IsA("BasePart") or not part.Parent then return false end
+	local sandFolder = workspace:FindFirstChild("SandBlocks")
+	if not sandFolder or part.Parent ~= sandFolder then return false end
+	local chestMarker = part:FindFirstChild("Chest")
+	local health = part:FindFirstChild("Health")
+	if not chestMarker or not health or not health:IsA("ValueBase") then return false end
+	local hp = tonumber(health.Value)
+	return hp ~= nil and hp > 0
 end
 
-local function findNearestChestInCurrentArea(root)
-    local sandFolder = workspace:FindFirstChild("SandBlocks")
-    if not sandFolder or not root then return nil end
-    local nearest, nearestDistance = nil, CHEST_SCAN_RADIUS
-    for _, child in ipairs(sandFolder:GetChildren()) do
-        if isLiveChestPart(child) then
-            local delta = child.Position - root.Position
-            local horizontal = Vector3.new(delta.X, 0, delta.Z).Magnitude
-            if horizontal <= CHEST_SCAN_RADIUS and math.abs(delta.Y) <= CHEST_MAX_VERTICAL_DELTA then
-                local distance = delta.Magnitude
-                if distance < nearestDistance then
-                    nearest, nearestDistance = child, distance
-                end
-            end
-        end
-    end
-    return nearest
+local function getChestTypeName(part)
+	local marker = part and part:FindFirstChild("Chest")
+	if not marker then return nil end
+	local markerValue = marker.Value
+	local markerText = tostring(markerValue)
+	if typeof(markerValue) == "Instance" then markerText = markerValue.Name end
+	local templates = chestTemplatesFolder or ReplicatedStorage:FindFirstChild("Chests")
+	if not templates then return nil end
+	for _, template in ipairs(templates:GetChildren()) do
+		local templateMarker = template:FindFirstChild("Chest", true)
+		if templateMarker and templateMarker:IsA("ValueBase") then
+			local templateValue = templateMarker.Value
+			local templateText = typeof(templateValue) == "Instance" and templateValue.Name or tostring(templateValue)
+			if markerText == templateText or markerText == template.Name or markerText == template.Name:gsub(" Chest$", "") then
+				return template.Name
+			end
+		end
+	end
+	-- Some game versions store the chest type as a string directly on the marker.
+	for _, template in ipairs(templates:GetChildren()) do
+		local shortName = template.Name:gsub(" Chest$", "")
+		if string.lower(markerText) == string.lower(template.Name) or string.lower(markerText) == string.lower(shortName) then
+			return template.Name
+		end
+	end
+	return nil
+end
+
+local function isChestTypeSelected(part)
+	local typeName = getChestTypeName(part)
+	if not typeName then return false end
+	return runtime.selectedChestTypes[typeName] == true
+end
+
+-- Scan every direct child in the current SandBlocks folder; no near-player radius.
+local function findNextChestInCurrentArea(root, excluded)
+	local sandFolder = workspace:FindFirstChild("SandBlocks")
+	if not sandFolder or not root then return nil end
+	local nearest, nearestDistance = nil, math.huge
+	for _, child in ipairs(sandFolder:GetChildren()) do
+		local wasFailed = type(excluded) == "table" and excluded[child] == true
+		if not wasFailed and isLiveChestPart(child) and isChestTypeSelected(child) then
+			local distance = (child.Position - root.Position).Magnitude
+			if distance < nearestDistance then
+				nearest, nearestDistance = child, distance
+			end
+		end
+	end
+	return nearest
 end
 
 local function getEquippedRemoteClick()
-    local char = player.Character
-    if not char then return nil end
-    for _, child in ipairs(char:GetChildren()) do
-        if child:IsA("Tool") then
-            local remote = child:FindFirstChild("RemoteClick", true)
-            if remote then return remote end
-        end
-    end
-    return nil
+	local char = player.Character
+	if not char then return nil end
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") then
+			local remote = child:FindFirstChild("RemoteClick", true)
+			if remote then return remote end
+		end
+	end
+	return nil
 end
 
 local function fireChestDig(remoteClick, chestPart)
-    if not remoteClick or not chestPart or not chestPart.Parent then return false end
-    local ok = pcall(function()
-        if remoteClick:IsA("RemoteEvent") then
-            remoteClick:FireServer(chestPart)
-        elseif remoteClick:IsA("RemoteFunction") then
-            remoteClick:InvokeServer(chestPart)
-        end
-    end)
-    return ok
+	if not remoteClick or not chestPart or not chestPart.Parent then return false end
+	local ok = pcall(function()
+		if remoteClick:IsA("RemoteEvent") then
+			remoteClick:FireServer(chestPart)
+		elseif remoteClick:IsA("RemoteFunction") then
+			remoteClick:InvokeServer(chestPart)
+		end
+	end)
+	return ok
 end
 
--- Auto Dig Chests runs independently of the normal Auto Dig toggle. It only
--- scans direct children of the current SandBlocks folder and nearby depth layer.
+local function stableTeleportToChest(chestPart)
+	local char = player.Character
+	local root = getRootPart()
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not chestPart or not chestPart.Parent then return false end
+	local target = chestPart.CFrame + Vector3.new(0, chestPart.Size.Y * 0.5 + (hum and hum.HipHeight or 2) + 1.25, 0)
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	if hum then
+		hum.Sit = false
+		hum.PlatformStand = false
+		hum:ChangeState(Enum.HumanoidStateType.Physics)
+	end
+	root.Anchored = true
+	root.CFrame = target
+	task.wait(0.12)
+	if root.Parent then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.Anchored = false
+	end
+	if hum then hum:ChangeState(Enum.HumanoidStateType.Running) end
+	return true
+end
+
+local function restoreChestStartPosition()
+	local saved = runtime.chestReturnCFrame
+	if not saved then return end
+	runtime.chestReturnCFrame = nil
+	local root = getRootPart()
+	if not root then return end
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.Anchored = true
+	root.CFrame = saved
+	task.wait(0.1)
+	if root.Parent then root.Anchored = false end
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.PlatformStand = false
+		hum.Sit = false
+		hum:ChangeState(Enum.HumanoidStateType.Running)
+	end
+end
+
+-- Auto Dig Chests works independently of normal Auto Dig, but always restores the
+-- exact position captured when the user enabled the chest toggle.
 task.spawn(function()
-    while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-        if runtime.autoDigChests and not runtime.busy then
-            runtime.busy = true
-            runtime.phase = "chest_dig"
-            local okRun, errRun = pcall(function()
-                local root = getRootPart()
-                if not root then
-                    setStatus("Chest Dig: waiting for character")
-                    return
-                end
-                local chestPart = findNearestChestInCurrentArea(root)
-                if not chestPart then
-                    setStatus("Chest Dig: no nearby chest")
-                    return
-                end
-
-                -- Move just above the chest's sand cell so the shovel targets it.
-                local targetCFrame = chestPart.CFrame + Vector3.new(0, chestPart.Size.Y * 0.5 + 1.5, 0)
-                root.CFrame = targetCFrame
-                task.wait(0.15)
-                setStatus("Chest Dig: " .. chestPart.Name)
-
-                local noProgressSince = os.clock()
-                local lastHealth = tonumber(chestPart.Health.Value) or 0
-                while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
-                    local currentRoot = getRootPart()
-                    if not currentRoot then break end
-                    local remoteClick = getEquippedRemoteClick()
-                    if not remoteClick then
-                        setStatus("Chest Dig: waiting for shovel")
-                        task.wait(0.4)
-                    else
-                        fireChestDig(remoteClick, chestPart)
-                        task.wait(CHEST_DIG_INTERVAL)
-                        if not isLiveChestPart(chestPart) then break end
-                        local healthNow = tonumber(chestPart.Health.Value) or 0
-                        if healthNow < lastHealth then
-                            lastHealth = healthNow
-                            noProgressSince = os.clock()
-                        elseif os.clock() - noProgressSince > 8 then
-                            -- Stop retrying a chest the game is not accepting; rescan nearby.
-                            break
-                        end
-                    end
-                end
-            end)
-            if not okRun then
-                setStatus("Chest Dig error: " .. tostring(errRun))
-            end
-            runtime.phase = "idle"
-            runtime.busy = false
-            task.wait(0.15)
-        else
-            task.wait(0.2)
-        end
-    end
+	local failedTargets = {}
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		if runtime.autoDigChests and not runtime.busy then
+			runtime.busy = true
+			runtime.chestWorkerActive = true
+			runtime.phase = "chest_dig"
+			local okRun, errRun = pcall(function()
+				local root = getRootPart()
+				if not root then
+					setStatus("Chest Dig: waiting for character")
+					return
+				end
+				local chestPart = findNextChestInCurrentArea(root, failedTargets)
+				if not chestPart then
+					if next(failedTargets) ~= nil then clearDict(failedTargets) end
+					setStatus("Chest Dig: no selected chests in this area")
+					return
+				end
+				if not stableTeleportToChest(chestPart) then return end
+				setStatus("Chest Dig: " .. chestPart.Name)
+				local noProgressSince = os.clock()
+				local lastHealth = tonumber(chestPart.Health.Value) or 0
+				while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
+					local remoteClick = getEquippedRemoteClick()
+					if not remoteClick then
+						setStatus("Chest Dig: waiting for shovel")
+						task.wait(0.4)
+					else
+						fireChestDig(remoteClick, chestPart)
+						task.wait(CHEST_DIG_INTERVAL)
+						if not isLiveChestPart(chestPart) then break end
+						local healthNow = tonumber(chestPart.Health.Value) or 0
+						if healthNow < lastHealth then
+							lastHealth = healthNow
+							noProgressSince = os.clock()
+						elseif os.clock() - noProgressSince > CHEST_NO_PROGRESS_TIMEOUT then
+							failedTargets[chestPart] = true
+							break
+						end
+					end
+				end
+			end)
+			if not okRun then setStatus("Chest Dig error: " .. tostring(errRun)) end
+			runtime.phase = "idle"
+			runtime.busy = false
+			runtime.chestWorkerActive = false
+			if not runtime.autoDigChests then
+				restoreChestStartPosition()
+			end
+			task.wait(0.15)
+		else
+			if not runtime.autoDigChests and runtime.chestReturnCFrame and not runtime.chestWorkerActive then
+				restoreChestStartPosition()
+			end
+			task.wait(0.2)
+		end
+	end
 end)
 
 -- 1. Dedicated priority loop: Auto Dig
