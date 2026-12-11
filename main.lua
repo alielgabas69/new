@@ -5,6 +5,7 @@ local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualUser = game:GetService("VirtualUser")
 local PathfindingService = game:GetService("PathfindingService")
+local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
 while not player do
@@ -12,6 +13,20 @@ while not player do
 	player = Players.LocalPlayer
 end
 local playerGui = player:WaitForChild("PlayerGui")
+
+local CONFIG = {
+	HUB_TITLE = "Treasure Hunt Simulator",
+	HUB_SUBTITLE = "v6.29  SAND AUTO HUB",
+	DEFAULT_CRATE_COST_RUBIES = 1500,
+	TARGET_CRATE_NAME = "Tier6Hat",
+	TIMER_WALK_DELAY_SECONDS = 20,
+	ANTI_AFK_INTERVAL = 600,
+	DIG_COOLDOWN_SUCCESS = 0.25,
+	DIG_COOLDOWN_FAIL = 0.5,
+	OWNERSHIP_CACHE_TTL = 8.0,
+	SAND_FOLDER_CACHE_TTL = 2.0,
+	SAND_FALLBACK_CACHE_TTL = 8.0,
+}
 
 local function clearDict(t)
 	if type(t) == "table" then
@@ -31,23 +46,44 @@ local uiParent = (function()
 	return pcall(function() return CoreGui.Name end) and CoreGui or playerGui
 end)()
 
-local DEFAULT_CRATE_COST_RUBIES = 1500
-local TARGET_CRATE_NAME = "Tier6Hat"
-local TIMER_WALK_DELAY_SECONDS = 20
-
 local runtime = {
-	phase = "initializing", active = true,
+	phase = "idle",
+	active = true,
 	tag = tostring(math.floor(os.clock() * 1000)) .. "_" .. tostring(math.random(1000, 9999)),
-	autoSell = false, autoUpgrade = false,
+	autoSell = false,
+	autoUpgrade = false,
 	upgradeCategories = { Shovel = true, Backpack = true, Pet = true },
-	autoDig = false, autoRebirth = false, autoBuyCrate = false, autoOpenCrate = false,
-	lastBuyCrateStatus = nil, capturedOpenArgs = nil, backpackFullSignal = false, busy = false,
-	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
-	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
-	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
-	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
-	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
-	sandPartCache = nil, sandPartCacheAt = 0,
+	autoDig = false,
+	autoRebirth = false,
+	autoBuyCrate = false,
+	autoOpenCrate = false,
+	statusText = "Idle",
+	cratesBoughtCount = 0,
+	cratesOpenedCount = 0,
+	lastBuyCrateStatus = nil,
+	capturedOpenArgs = nil,
+	backpackFullSignal = false,
+	busy = false,
+	sellCooldownUntil = 0,
+	upgradeCooldownUntil = 0,
+	digCooldownUntil = 0,
+	digToolEquipRetryUntil = 0,
+	rebirthCooldownUntil = 0,
+	buyCrateCooldownUntil = 0,
+	openCrateCooldownUntil = 0,
+	timerReturnCooldownUntil = 0,
+	timerTriggeredThisCycle = false,
+	lastTimerSeconds = nil,
+	savedDigPosition = nil,
+	savedDigCFrame = nil,
+	lastKnownRebirthCost = nil,
+	ownedCache = {},
+	ownershipQueryCache = {},
+	skippedCache = {},
+	highestBoughtPrice = {},
+	sandPartCache = nil,
+	sandPartCacheAt = 0,
+	sandPartCacheTtl = CONFIG.SAND_FOLDER_CACHE_TTL,
 	latestBoughtItem = { Shovel = nil, Backpack = nil, Pet = nil },
 	equippedLatestForCategory = { Shovel = false, Backpack = false, Pet = false },
 	connections = {},
@@ -82,8 +118,55 @@ local function cleanupConns()
 	clearDict(runtime.connections)
 end
 
--- Anti-AFK: send a right-click input every 10 minutes and respond to Roblox's Idled event.
--- The Idled connection is tracked so the existing cleanup routine disconnects it.
+-- Ensures the character never gets stuck in a stiff/unanimated state after teleports or respawns
+local function restoreCharacterMovementState(char)
+	char = char or player.Character
+	if not char then return end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			if part.Name == "HumanoidRootPart" then
+				part.Anchored = false
+			end
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+
+	if root then
+		root.Anchored = false
+	end
+
+	if hum then
+		hum.PlatformStand = false
+		hum.Sit = false
+		hum.AutoRotate = true
+		local state = hum:GetState()
+		if state == Enum.HumanoidStateType.PlatformStanding
+			or state == Enum.HumanoidStateType.Physics
+			or state == Enum.HumanoidStateType.Seated
+			or state == Enum.HumanoidStateType.FallingDown
+			or state == Enum.HumanoidStateType.Ragdoll then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+	end
+
+	local animate = char:FindFirstChild("Animate")
+	if animate and animate:IsA("LocalScript") and not animate.Enabled then
+		animate.Enabled = true
+	end
+end
+
+restoreCharacterMovementState(player.Character)
+trackConn(player.CharacterAdded:Connect(function(newChar)
+	if not runtime.active then return end
+	task.wait(0.15)
+	restoreCharacterMovementState(newChar)
+end))
+
+-- Anti-AFK
 local function performAntiAFK()
 	if not runtime.active then return end
 	pcall(function()
@@ -99,9 +182,9 @@ if player and player.Idled then
 end
 
 task.spawn(function()
-	while runtime.active do
-		task.wait(600)
-		if runtime.active then
+	while runtime.active and _G.SandHubRuntime == runtime do
+		task.wait(CONFIG.ANTI_AFK_INTERVAL)
+		if runtime.active and _G.SandHubRuntime == runtime then
 			performAntiAFK()
 		end
 	end
@@ -118,7 +201,7 @@ end
 
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
 local cratesFolder = ReplicatedStorage:FindFirstChild("Crates")
-local tier6HatCrateInst = cratesFolder and cratesFolder:FindFirstChild(TARGET_CRATE_NAME)
+local tier6HatCrateInst = cratesFolder and cratesFolder:FindFirstChild(CONFIG.TARGET_CRATE_NAME)
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
@@ -139,7 +222,9 @@ pcall(function()
 	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-			if runtime.active and getnamecallmethod() == "FireServer" and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
+			local isExternalCaller = (typeof(checkcaller) ~= "function") or (not checkcaller())
+			if runtime.active and isExternalCaller and getnamecallmethod() == "FireServer"
+				and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
 				runtime.capturedOpenArgs = table.pack(...)
 			end
 			return oldNamecall(self, ...)
@@ -203,268 +288,9 @@ local function activateGuiControl(node)
 	return true
 end
 
-local function closeGiveRewardPopup()
-	local function tryCloseInContainer(giveReward)
-		if not giveReward then return false end
-		local closedAny = false
-		local closeCtrl = giveReward:FindFirstChild("Close") or giveReward:FindFirstChild("Close", true)
-		if closeCtrl then
-			if closeCtrl:IsA("GuiButton") then
-				activateGuiControl(closeCtrl)
-				closedAny = true
-			else
-				for _, d in ipairs(closeCtrl:GetDescendants()) do
-					if d:IsA("GuiButton") then
-						activateGuiControl(d)
-						closedAny = true
-					end
-				end
-				if not closedAny then
-					activateGuiControl(closeCtrl)
-					closedAny = true
-				end
-			end
-		end
-		if giveReward:IsA("GuiObject") and giveReward.Visible then
-			giveReward.Visible = false
-			closedAny = true
-		end
-		return closedAny
-	end
-
-	local deadline = os.clock() + 1.2
-	while runtime.active and os.clock() < deadline do
-		local anyClosed = false
-		for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
-			local popups = rootGui and rootGui:FindFirstChild("Popups")
-			local giveReward = popups and popups:FindFirstChild("GiveReward")
-			if giveReward and tryCloseInContainer(giveReward) then
-				anyClosed = true
-			end
-		end
-		local gr = getGuiRoot({ "Popups", "GiveReward" })
-		if gr and tryCloseInContainer(gr) then
-			anyClosed = true
-		end
-		if anyClosed then
-			task.wait(0.05)
-			return true
-		end
-		task.wait(0.08)
-	end
-	return false
-end
-
--- UI
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "SandHubUI_" .. runtime.tag
-screenGui.ResetOnSpawn = false
-screenGui.DisplayOrder = 999999
-screenGui.IgnoreGuiInset = true
-screenGui.Parent = uiParent
-
-local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.fromOffset(265, 392)
-mainFrame.Position = UDim2.fromOffset(110, 80)
-mainFrame.BackgroundColor3 = Color3.fromRGB(20, 24, 32)
-mainFrame.BorderSizePixel = 0
-mainFrame.ZIndex = 2
-mainFrame.Parent = screenGui
-Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
-
-local titleBar = Instance.new("TextLabel")
-titleBar.Size = UDim2.new(1, -65, 0, 34)
-titleBar.Position = UDim2.fromOffset(10, 0)
-titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.28"
-titleBar.TextColor3 = Color3.new(1, 1, 1)
-titleBar.Font = Enum.Font.GothamBold
-titleBar.TextSize = 13
-titleBar.TextXAlignment = Enum.TextXAlignment.Left
-titleBar.Active = true
-titleBar.ZIndex = 3
-titleBar.Parent = mainFrame
-
-local function makeTopBtn(txt, xOff, bgColor, zIdx)
-	local b = Instance.new("TextButton")
-	b.Size = UDim2.fromOffset(24, 24)
-	b.Position = UDim2.new(1, xOff, 0, 5)
-	b.BackgroundColor3 = bgColor
-	b.Text = txt
-	b.TextColor3 = Color3.new(1, 1, 1)
-	b.Font = Enum.Font.GothamBold
-	b.TextSize = txt == "X" and 12 or 14
-	b.Active = true
-	b.ZIndex = zIdx
-	b.Parent = mainFrame
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-	return b
-end
-
-local minBtn = makeTopBtn("-", -54, Color3.fromRGB(45, 52, 68), 6)
-local closeBtn = makeTopBtn("X", -28, Color3.fromRGB(170, 50, 55), 6)
-
-local bodyFrame = Instance.new("Frame")
-bodyFrame.Size = UDim2.new(1, 0, 1, -34)
-bodyFrame.Position = UDim2.fromOffset(0, 34)
-bodyFrame.BackgroundTransparency = 1
-bodyFrame.ZIndex = 3
-bodyFrame.Parent = mainFrame
-
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 20)
-statusLabel.Position = UDim2.fromOffset(10, 4)
-statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: Ready"
-statusLabel.TextColor3 = Color3.fromRGB(140, 220, 170)
-statusLabel.Font = Enum.Font.GothamMedium
-statusLabel.TextSize = 12
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.ZIndex = 4
-statusLabel.Parent = bodyFrame
-
-local function setStatus(value)
-	if statusLabel and statusLabel.Parent and runtime.active and _G.SandHubRuntime == runtime then
-		statusLabel.Text = "Status: " .. tostring(value)
-	end
-end
-
-local function anyToggleEnabled()
-	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig
-		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
-end
-
-local function createToggle(labelText, yPos, stateKey)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -20, 0, 34)
-	btn.Position = UDim2.fromOffset(10, yPos)
-	btn.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-	btn.Text = labelText .. ": OFF"
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 13
-	btn.Active = true
-	btn.ZIndex = 6
-	btn.Parent = bodyFrame
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-
-	local lastPress = 0
-	trackConn(btn.Activated:Connect(function()
-		local now = os.clock()
-		if now - lastPress < 0.15 then return end
-		lastPress = now
-		runtime[stateKey] = not runtime[stateKey]
-		local cdKey = stateKey .. "CooldownUntil"
-		if runtime[cdKey] ~= nil then runtime[cdKey] = 0 end
-		if stateKey == "autoBuyCrate" then runtime.lastBuyCrateStatus = nil end
-		local enabled = runtime[stateKey]
-		btn.Text = labelText .. (enabled and ": ON" or ": OFF")
-		btn.BackgroundColor3 = enabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
-		setStatus(anyToggleEnabled() and "Active" or "Idle")
-	end))
-end
-
-local function createUpgradeSubToggle(labelText, categoryKey, yPos)
-	local btn = Instance.new("TextButton")
-	if categoryKey == "Backpack" then
-		btn.Position, btn.Size = UDim2.new(0.5, 3, 0, yPos), UDim2.new(0.5, -13, 0, 26)
-	elseif categoryKey == "Shovel" then
-		btn.Position, btn.Size = UDim2.new(0, 10, 0, yPos), UDim2.new(0.5, -13, 0, 26)
-	else
-		btn.Position, btn.Size = UDim2.new(0, 10, 0, yPos), UDim2.new(1, -20, 0, 26)
-	end
-	local on = runtime.upgradeCategories[categoryKey] == true
-	btn.BackgroundColor3 = on and Color3.fromRGB(45, 95, 145) or Color3.fromRGB(34, 39, 50)
-	btn.Text = labelText .. (on and ": ON" or ": OFF")
-	btn.TextColor3 = Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 11
-	btn.Active = true
-	btn.ZIndex = 6
-	btn.Parent = bodyFrame
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-	local lastPress = 0
-	trackConn(btn.Activated:Connect(function()
-		local now = os.clock()
-		if now - lastPress < 0.15 then return end
-		lastPress = now
-		local nextVal = not (runtime.upgradeCategories[categoryKey] == true)
-		runtime.upgradeCategories[categoryKey] = nextVal
-		runtime.upgradeCooldownUntil = 0
-		btn.Text = labelText .. (nextVal and ": ON" or ": OFF")
-		btn.BackgroundColor3 = nextVal and Color3.fromRGB(45, 95, 145) or Color3.fromRGB(34, 39, 50)
-	end))
-end
-
-createToggle("Auto Sell", 28, "autoSell")
-createToggle("Auto Upgrade", 68, "autoUpgrade")
-createUpgradeSubToggle("Shovel", "Shovel", 106)
-createUpgradeSubToggle("Backpack", "Backpack", 106)
-createUpgradeSubToggle("Pets", "Pet", 136)
-createToggle("Auto Dig", 170, "autoDig")
-createToggle("Auto Rebirth", 210, "autoRebirth")
-createToggle("Auto Buy Crate", 250, "autoBuyCrate")
-createToggle("Auto Open Crate", 290, "autoOpenCrate")
-
-local isMinimized = false
-trackConn(minBtn.MouseButton1Click:Connect(function()
-	isMinimized = not isMinimized
-	bodyFrame.Visible = not isMinimized
-	mainFrame.Size = isMinimized and UDim2.fromOffset(265, 34) or UDim2.fromOffset(265, 392)
-	minBtn.Text = isMinimized and "+" or "-"
-end))
-
-trackConn(closeBtn.MouseButton1Click:Connect(function()
-	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
-		false, false, false, false, false, false, false
-	cleanupConns()
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if root then root.Anchored = false end
-	if hum then hum.PlatformStand = false end
-	screenGui:Destroy()
-end))
-
-do
-	local dragging, dragStart, frameStart = false, nil, nil
-	trackConn(titleBar.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging, dragStart, frameStart = true, input.Position, mainFrame.Position
-		end
-	end))
-	trackConn(UserInputService.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			mainFrame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + delta.X, frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
-		end
-	end))
-	trackConn(UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end))
-end
-
 local function getRootPart()
 	local char = player.Character
 	return char and char:FindFirstChild("HumanoidRootPart")
-end
-
-local function zeroCharacterVelocities(char, root)
-	if char then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") then
-				part.AssemblyLinearVelocity = Vector3.zero
-				part.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-	end
-	if root then
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-	end
 end
 
 local function getPlayerRubies()
@@ -482,10 +308,10 @@ local function getPlayerRubies()
 	return nil
 end
 
-local function getCrateRubyPrice() return DEFAULT_CRATE_COST_RUBIES end
+local function getCrateRubyPrice() return CONFIG.DEFAULT_CRATE_COST_RUBIES end
 
 local function getTier6HatAmount()
-	local node = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME, "Amount" })
+	local node = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", CONFIG.TARGET_CRATE_NAME, "Amount" })
 	local val = readNumericNode(node)
 	return val ~= nil and math.max(0, math.floor(val)) or nil
 end
@@ -516,6 +342,657 @@ local function getRebirthCost()
 	return nil
 end
 
+-- ============================================================================
+-- MODERN SIDEBAR UI (Matching Screenshot Theme)
+-- ============================================================================
+local THEME = {
+	WindowBg = Color3.fromRGB(24, 26, 31),
+	TopBarBg = Color3.fromRGB(20, 22, 26),
+	SidebarBg = Color3.fromRGB(22, 24, 29),
+	NavActiveBg = Color3.fromRGB(36, 40, 48),
+	AccentBlue = Color3.fromRGB(56, 132, 244),
+	CardBg = Color3.fromRGB(32, 35, 42),
+	CardBorder = Color3.fromRGB(48, 52, 62),
+	TextPrimary = Color3.fromRGB(240, 242, 246),
+	TextSecondary = Color3.fromRGB(152, 158, 170),
+	SwitchTrackOff = Color3.fromRGB(20, 22, 26),
+	SwitchTrackOn = Color3.fromRGB(44, 118, 224),
+	SwitchKnobOff = Color3.fromRGB(150, 156, 168),
+	SwitchKnobOn = Color3.fromRGB(245, 247, 250),
+}
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "SandHubUI_" .. runtime.tag
+screenGui.ResetOnSpawn = false
+screenGui.DisplayOrder = 999999
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = uiParent
+
+local WIN_W, WIN_H = 540, 385
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.fromOffset(WIN_W, WIN_H)
+mainFrame.Position = UDim2.fromOffset(120, 90)
+mainFrame.BackgroundColor3 = THEME.WindowBg
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.ZIndex = 2
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = THEME.CardBorder
+mainStroke.Thickness = 1
+mainStroke.Parent = mainFrame
+
+-- Top Header Bar
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 42)
+topBar.BackgroundColor3 = THEME.TopBarBg
+topBar.BorderSizePixel = 0
+topBar.Active = true
+topBar.ZIndex = 3
+topBar.Parent = mainFrame
+
+local topDivider = Instance.new("Frame")
+topDivider.Size = UDim2.new(1, 0, 0, 1)
+topDivider.Position = UDim2.new(0, 0, 1, -1)
+topDivider.BackgroundColor3 = THEME.CardBorder
+topDivider.BorderSizePixel = 0
+topDivider.ZIndex = 4
+topDivider.Parent = topBar
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(0, 210, 1, 0)
+titleLabel.Position = UDim2.fromOffset(16, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = CONFIG.HUB_TITLE
+titleLabel.TextColor3 = THEME.TextPrimary
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 15
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.ZIndex = 4
+titleLabel.Parent = topBar
+
+local subTitleLabel = Instance.new("TextLabel")
+subTitleLabel.Size = UDim2.new(0, 180, 1, 0)
+subTitleLabel.Position = UDim2.fromOffset(224, 1)
+subTitleLabel.BackgroundTransparency = 1
+subTitleLabel.Text = CONFIG.HUB_SUBTITLE
+subTitleLabel.TextColor3 = THEME.TextSecondary
+subTitleLabel.Font = Enum.Font.Gotham
+subTitleLabel.TextSize = 11
+subTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+subTitleLabel.ZIndex = 4
+subTitleLabel.Parent = topBar
+
+local function makeHeaderBtn(symbol, rightOffset)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(28, 28)
+	btn.Position = UDim2.new(1, rightOffset, 0.5, -14)
+	btn.BackgroundTransparency = 1
+	btn.Text = symbol
+	btn.TextColor3 = THEME.TextSecondary
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = symbol == "X" and 14 or 16
+	btn.AutoButtonColor = false
+	btn.ZIndex = 5
+	btn.Parent = topBar
+
+	trackConn(btn.MouseEnter:Connect(function()
+		btn.TextColor3 = symbol == "X" and Color3.fromRGB(240, 90, 95) or THEME.TextPrimary
+	end))
+	trackConn(btn.MouseLeave:Connect(function()
+		btn.TextColor3 = THEME.TextSecondary
+	end))
+	return btn
+end
+
+local minBtn = makeHeaderBtn("-", -66)
+local closeBtn = makeHeaderBtn("X", -34)
+
+-- Body Container
+local bodyContainer = Instance.new("Frame")
+bodyContainer.Size = UDim2.new(1, 0, 1, -42)
+bodyContainer.Position = UDim2.fromOffset(0, 42)
+bodyContainer.BackgroundTransparency = 1
+bodyContainer.ZIndex = 3
+bodyContainer.Parent = mainFrame
+
+-- Left Sidebar
+local SIDEBAR_W = 148
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, SIDEBAR_W, 1, 0)
+sidebar.BackgroundColor3 = THEME.SidebarBg
+sidebar.BorderSizePixel = 0
+sidebar.ZIndex = 3
+sidebar.Parent = bodyContainer
+
+local sideDivider = Instance.new("Frame")
+sideDivider.Size = UDim2.new(0, 1, 1, 0)
+sideDivider.Position = UDim2.new(1, -1, 0, 0)
+sideDivider.BackgroundColor3 = THEME.CardBorder
+sideDivider.BorderSizePixel = 0
+sideDivider.ZIndex = 4
+sideDivider.Parent = sidebar
+
+local navLayout = Instance.new("UIListLayout")
+navLayout.Padding = UDim.new(0, 6)
+navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navLayout.Parent = sidebar
+
+local navPad = Instance.new("UIPadding")
+navPad.PaddingTop = UDim.new(0, 12)
+navPad.PaddingLeft = UDim.new(0, 8)
+navPad.PaddingRight = UDim.new(0, 9)
+navPad.Parent = sidebar
+
+-- Content Area (Right)
+local contentHolder = Instance.new("Frame")
+contentHolder.Size = UDim2.new(1, -SIDEBAR_W, 1, 0)
+contentHolder.Position = UDim2.fromOffset(SIDEBAR_W, 0)
+contentHolder.BackgroundTransparency = 1
+contentHolder.ZIndex = 3
+contentHolder.Parent = bodyContainer
+
+local tabPages = {}
+local navButtons = {}
+local activeTabName = nil
+
+local function switchTab(tabName)
+	activeTabName = tabName
+	for name, page in pairs(tabPages) do
+		page.Visible = (name == tabName)
+	end
+	for name, info in pairs(navButtons) do
+		local isSelected = (name == tabName)
+		info.btn.BackgroundColor3 = isSelected and THEME.NavActiveBg or THEME.SidebarBg
+		info.btn.BackgroundTransparency = isSelected and 0 or 1
+		info.accent.Visible = isSelected
+		info.icon.TextColor3 = isSelected and THEME.AccentBlue or THEME.TextSecondary
+		info.label.TextColor3 = isSelected and THEME.TextPrimary or THEME.TextSecondary
+	end
+end
+
+local function createTab(tabName, glyph, orderIdx)
+	local navBtn = Instance.new("TextButton")
+	navBtn.Name = "Nav_" .. tabName
+	navBtn.LayoutOrder = orderIdx
+	navBtn.Size = UDim2.new(1, 0, 0, 36)
+	navBtn.BackgroundColor3 = THEME.NavActiveBg
+	navBtn.BackgroundTransparency = 1
+	navBtn.BorderSizePixel = 0
+	navBtn.Text = ""
+	navBtn.AutoButtonColor = false
+	navBtn.ZIndex = 4
+	navBtn.Parent = sidebar
+	Instance.new("UICorner", navBtn).CornerRadius = UDim.new(0, 7)
+
+	local accentBar = Instance.new("Frame")
+	accentBar.Size = UDim2.new(0, 3, 0, 18)
+	accentBar.Position = UDim2.new(0, 0, 0.5, -9)
+	accentBar.BackgroundColor3 = THEME.AccentBlue
+	accentBar.BorderSizePixel = 0
+	accentBar.Visible = false
+	accentBar.ZIndex = 5
+	accentBar.Parent = navBtn
+	Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
+
+	local iconLbl = Instance.new("TextLabel")
+	iconLbl.Size = UDim2.fromOffset(22, 22)
+	iconLbl.Position = UDim2.new(0, 12, 0.5, -11)
+	iconLbl.BackgroundTransparency = 1
+	iconLbl.Text = glyph
+	iconLbl.TextColor3 = THEME.TextSecondary
+	iconLbl.Font = Enum.Font.GothamBold
+	iconLbl.TextSize = 14
+	iconLbl.ZIndex = 5
+	iconLbl.Parent = navBtn
+
+	local txtLbl = Instance.new("TextLabel")
+	txtLbl.Size = UDim2.new(1, -42, 1, 0)
+	txtLbl.Position = UDim2.fromOffset(38, 0)
+	txtLbl.BackgroundTransparency = 1
+	txtLbl.Text = tabName
+	txtLbl.TextColor3 = THEME.TextSecondary
+	txtLbl.Font = Enum.Font.GothamMedium
+	txtLbl.TextSize = 13
+	txtLbl.TextXAlignment = Enum.TextXAlignment.Left
+	txtLbl.ZIndex = 5
+	txtLbl.Parent = navBtn
+
+	local page = Instance.new("ScrollingFrame")
+	page.Name = "Page_" .. tabName
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 3
+	page.ScrollBarImageColor3 = THEME.CardBorder
+	page.CanvasSize = UDim2.fromOffset(0, 0)
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	page.Visible = false
+	page.ZIndex = 4
+	page.Parent = contentHolder
+
+	local pagePad = Instance.new("UIPadding")
+	pagePad.PaddingTop = UDim.new(0, 12)
+	pagePad.PaddingBottom = UDim.new(0, 14)
+	pagePad.PaddingLeft = UDim.new(0, 12)
+	pagePad.PaddingRight = UDim.new(0, 14)
+	pagePad.Parent = page
+
+	local pageLayout = Instance.new("UIListLayout")
+	pageLayout.Padding = UDim.new(0, 8)
+	pageLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	pageLayout.Parent = page
+
+	tabPages[tabName] = page
+	navButtons[tabName] = { btn = navBtn, accent = accentBar, icon = iconLbl, label = txtLbl }
+
+	trackConn(navBtn.Activated:Connect(function()
+		switchTab(tabName)
+	end))
+
+	return page
+end
+
+local function addSectionBanner(parentPage, sectionTitle, orderIdx)
+	local banner = Instance.new("Frame")
+	banner.LayoutOrder = orderIdx
+	banner.Size = UDim2.new(1, 0, 0, 34)
+	banner.BackgroundColor3 = THEME.TopBarBg
+	banner.BorderSizePixel = 0
+	banner.ZIndex = 4
+	banner.Parent = parentPage
+	Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 7)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = THEME.CardBorder
+	stroke.Thickness = 1
+	stroke.Parent = banner
+
+	local arrow = Instance.new("TextLabel")
+	arrow.Size = UDim2.fromOffset(20, 20)
+	arrow.Position = UDim2.new(0, 10, 0.5, -10)
+	arrow.BackgroundTransparency = 1
+	arrow.Text = "v"
+	arrow.TextColor3 = THEME.AccentBlue
+	arrow.Font = Enum.Font.GothamBold
+	arrow.TextSize = 12
+	arrow.ZIndex = 5
+	arrow.Parent = banner
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -38, 1, 0)
+	lbl.Position = UDim2.fromOffset(32, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = sectionTitle
+	lbl.TextColor3 = THEME.TextPrimary
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 13
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.ZIndex = 5
+	lbl.Parent = banner
+
+	return banner
+end
+
+local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState, onToggle)
+	local card = Instance.new("Frame")
+	card.LayoutOrder = orderIdx
+	card.Size = UDim2.new(1, 0, 0, 56)
+	card.BackgroundColor3 = THEME.CardBg
+	card.BorderSizePixel = 0
+	card.ZIndex = 4
+	card.Parent = parentPage
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = THEME.CardBorder
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -72, 0, 20)
+	titleLbl.Position = UDim2.fromOffset(14, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = THEME.TextPrimary
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 13
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.ZIndex = 5
+	titleLbl.Parent = card
+
+	local descLbl = Instance.new("TextLabel")
+	descLbl.Size = UDim2.new(1, -72, 0, 18)
+	descLbl.Position = UDim2.fromOffset(14, 29)
+	descLbl.BackgroundTransparency = 1
+	descLbl.Text = subtitle
+	descLbl.TextColor3 = THEME.TextSecondary
+	descLbl.Font = Enum.Font.Gotham
+	descLbl.TextSize = 11
+	descLbl.TextXAlignment = Enum.TextXAlignment.Left
+	descLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	descLbl.ZIndex = 5
+	descLbl.Parent = card
+
+	local track = Instance.new("TextButton")
+	track.Size = UDim2.fromOffset(42, 22)
+	track.Position = UDim2.new(1, -54, 0.5, -11)
+	track.BackgroundColor3 = initialState and THEME.SwitchTrackOn or THEME.SwitchTrackOff
+	track.BorderSizePixel = 0
+	track.Text = ""
+	track.AutoButtonColor = false
+	track.ZIndex = 5
+	track.Parent = card
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local trackStroke = Instance.new("UIStroke")
+	trackStroke.Color = THEME.CardBorder
+	trackStroke.Thickness = 1
+	trackStroke.Parent = track
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.Position = initialState and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = initialState and THEME.SwitchKnobOn or THEME.SwitchKnobOff
+	knob.BorderSizePixel = 0
+	knob.ZIndex = 6
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local state = initialState == true
+	local function setVisual(val)
+		state = val
+		pcall(function()
+			TweenService:Create(track, TweenInfo.new(0.14), {
+				BackgroundColor3 = state and THEME.SwitchTrackOn or THEME.SwitchTrackOff,
+			}):Play()
+			TweenService:Create(knob, TweenInfo.new(0.14), {
+				Position = state and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8),
+				BackgroundColor3 = state and THEME.SwitchKnobOn or THEME.SwitchKnobOff,
+			}):Play()
+		end)
+	end
+
+	local lastPress = 0
+	trackConn(track.Activated:Connect(function()
+		local now = os.clock()
+		if now - lastPress < 0.15 then return end
+		lastPress = now
+		local nextState = not state
+		setVisual(nextState)
+		if onToggle then onToggle(nextState) end
+	end))
+
+	return { card = card, setVisual = setVisual }
+end
+
+local function addActionButtonCard(parentPage, title, subtitle, buttonText, orderIdx, onClick)
+	local card = Instance.new("Frame")
+	card.LayoutOrder = orderIdx
+	card.Size = UDim2.new(1, 0, 0, 56)
+	card.BackgroundColor3 = THEME.CardBg
+	card.BorderSizePixel = 0
+	card.ZIndex = 4
+	card.Parent = parentPage
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = THEME.CardBorder
+	stroke.Thickness = 1
+	stroke.Parent = card
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -104, 0, 20)
+	titleLbl.Position = UDim2.fromOffset(14, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = THEME.TextPrimary
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 13
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.ZIndex = 5
+	titleLbl.Parent = card
+
+	local descLbl = Instance.new("TextLabel")
+	descLbl.Size = UDim2.new(1, -104, 0, 18)
+	descLbl.Position = UDim2.fromOffset(14, 29)
+	descLbl.BackgroundTransparency = 1
+	descLbl.Text = subtitle
+	descLbl.TextColor3 = THEME.TextSecondary
+	descLbl.Font = Enum.Font.Gotham
+	descLbl.TextSize = 11
+	descLbl.TextXAlignment = Enum.TextXAlignment.Left
+	descLbl.ZIndex = 5
+	descLbl.Parent = card
+
+	local actionBtn = Instance.new("TextButton")
+	actionBtn.Size = UDim2.fromOffset(78, 28)
+	actionBtn.Position = UDim2.new(1, -90, 0.5, -14)
+	actionBtn.BackgroundColor3 = THEME.AccentBlue
+	actionBtn.BorderSizePixel = 0
+	actionBtn.Text = buttonText
+	actionBtn.TextColor3 = THEME.TextPrimary
+	actionBtn.Font = Enum.Font.GothamBold
+	actionBtn.TextSize = 11
+	actionBtn.ZIndex = 5
+	actionBtn.Parent = card
+	Instance.new("UICorner", actionBtn).CornerRadius = UDim.new(0, 6)
+
+	trackConn(actionBtn.Activated:Connect(function()
+		if onClick then onClick() end
+	end))
+	return card
+end
+
+-- Create Tabs
+local mainPage = createTab("Main", "◈", 1)
+local cratesPage = createTab("Crates", "❖", 2)
+local upgradesPage = createTab("Upgrades", "▲", 3)
+local controlPage = createTab("Control", "⚙", 4)
+
+-- MAIN TAB
+addSectionBanner(mainPage, "Auto Farm", 1)
+
+local statusCard = Instance.new("Frame")
+statusCard.LayoutOrder = 2
+statusCard.Size = UDim2.new(1, 0, 0, 108)
+statusCard.BackgroundColor3 = THEME.CardBg
+statusCard.BorderSizePixel = 0
+statusCard.ZIndex = 4
+statusCard.Parent = mainPage
+Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 8)
+
+local statusStroke = Instance.new("UIStroke")
+statusStroke.Color = THEME.CardBorder
+statusStroke.Thickness = 1
+statusStroke.Parent = statusCard
+
+local statusHeader = Instance.new("TextLabel")
+statusHeader.Size = UDim2.new(1, -24, 0, 20)
+statusHeader.Position = UDim2.fromOffset(14, 10)
+statusHeader.BackgroundTransparency = 1
+statusHeader.Text = "Status"
+statusHeader.TextColor3 = THEME.TextPrimary
+statusHeader.Font = Enum.Font.GothamBold
+statusHeader.TextSize = 13
+statusHeader.TextXAlignment = Enum.TextXAlignment.Left
+statusHeader.ZIndex = 5
+statusHeader.Parent = statusCard
+
+local statusDetailsLabel = Instance.new("TextLabel")
+statusDetailsLabel.Size = UDim2.new(1, -24, 0, 72)
+statusDetailsLabel.Position = UDim2.fromOffset(14, 31)
+statusDetailsLabel.BackgroundTransparency = 1
+statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nActive Shovel: None"
+statusDetailsLabel.TextColor3 = THEME.TextSecondary
+statusDetailsLabel.Font = Enum.Font.Gotham
+statusDetailsLabel.TextSize = 12
+statusDetailsLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusDetailsLabel.TextYAlignment = Enum.TextYAlignment.Top
+statusDetailsLabel.LineHeight = 1.15
+statusDetailsLabel.ZIndex = 5
+statusDetailsLabel.Parent = statusCard
+
+local function anyToggleEnabled()
+	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig
+		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
+end
+
+local function refreshStatusCard()
+	if not (statusDetailsLabel and statusDetailsLabel.Parent and runtime.active and _G.SandHubRuntime == runtime) then
+		return
+	end
+	local coins = getPlayerCoins()
+	local rubies = getPlayerRubies()
+	local coinsStr = coins and tostring(math.floor(coins)) or "--"
+	local rubiesStr = rubies and tostring(math.floor(rubies)) or "--"
+	local latestShovel = runtime.latestBoughtItem.Shovel and runtime.latestBoughtItem.Shovel.name or "Default"
+
+	statusDetailsLabel.Text = string.format(
+		"State: %s\nCrates bought: %d  |  Opened: %d\nCoins: %s  |  Rubies: %s\nLatest Shovel: %s",
+		tostring(runtime.statusText),
+		runtime.cratesBoughtCount,
+		runtime.cratesOpenedCount,
+		coinsStr,
+		rubiesStr,
+		latestShovel
+	)
+end
+
+local function setStatus(value)
+	runtime.statusText = tostring(value)
+	refreshStatusCard()
+end
+
+local function bindRuntimeToggle(page, title, subtitle, orderIdx, stateKey)
+	return addToggleCard(page, title, subtitle, orderIdx, runtime[stateKey], function(enabled)
+		runtime[stateKey] = enabled
+		local cdKey = stateKey .. "CooldownUntil"
+		if runtime[cdKey] ~= nil then runtime[cdKey] = 0 end
+		if stateKey == "autoBuyCrate" then runtime.lastBuyCrateStatus = nil end
+		setStatus(anyToggleEnabled() and "Active" or "Idle")
+	end)
+end
+
+bindRuntimeToggle(mainPage, "Auto Dig", "Automatically digs the sand block directly beneath you", 3, "autoDig")
+bindRuntimeToggle(mainPage, "Auto Sell", "Sell automatically when the backpack is full", 4, "autoSell")
+bindRuntimeToggle(mainPage, "Auto Rebirth", "Automatically rebirths once required coins are reached", 5, "autoRebirth")
+
+-- CRATES TAB
+addSectionBanner(cratesPage, "Crate Automation", 1)
+bindRuntimeToggle(cratesPage, "Auto Buy Crate", "Automatically buys Tier6Hat crates with Rubies", 2, "autoBuyCrate")
+bindRuntimeToggle(cratesPage, "Auto Open Crate", "Automatically opens owned Tier6Hat crates", 3, "autoOpenCrate")
+
+-- UPGRADES TAB
+addSectionBanner(upgradesPage, "Auto Upgrades", 1)
+bindRuntimeToggle(upgradesPage, "Auto Upgrade", "Automatically purchases best affordable upgrades", 2, "autoUpgrade")
+
+addToggleCard(upgradesPage, "Upgrade Shovels", "Include shovels and digging tools in Auto Upgrade", 3, runtime.upgradeCategories.Shovel, function(enabled)
+	runtime.upgradeCategories.Shovel = enabled
+	runtime.upgradeCooldownUntil = 0
+end)
+
+addToggleCard(upgradesPage, "Upgrade Backpacks", "Include storage bags and canisters in Auto Upgrade", 4, runtime.upgradeCategories.Backpack, function(enabled)
+	runtime.upgradeCategories.Backpack = enabled
+	runtime.upgradeCooldownUntil = 0
+end)
+
+addToggleCard(upgradesPage, "Upgrade Pets", "Include pets in Auto Upgrade", 5, runtime.upgradeCategories.Pet, function(enabled)
+	runtime.upgradeCategories.Pet = enabled
+	runtime.upgradeCooldownUntil = 0
+end)
+
+-- CONTROL TAB
+addSectionBanner(controlPage, "Character & Safety", 1)
+addActionButtonCard(controlPage, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 2, function()
+	restoreCharacterMovementState(player.Character)
+	setStatus("Character movement state restored")
+end)
+
+switchTab("Main")
+
+-- Minimize, Close, Drag & Bottom-Right Resize
+local isMinimized = false
+local savedSize = UDim2.fromOffset(WIN_W, WIN_H)
+
+trackConn(minBtn.Activated:Connect(function()
+	isMinimized = not isMinimized
+	if isMinimized then
+		savedSize = mainFrame.Size
+		bodyContainer.Visible = false
+		mainFrame.Size = UDim2.fromOffset(savedSize.X.Offset, 42)
+		minBtn.Text = "+"
+	else
+		bodyContainer.Visible = true
+		mainFrame.Size = savedSize
+		minBtn.Text = "-"
+	end
+end))
+
+trackConn(closeBtn.Activated:Connect(function()
+	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
+		false, false, false, false, false, false, false
+	cleanupConns()
+	restoreCharacterMovementState(player.Character)
+	screenGui:Destroy()
+end))
+
+-- Bottom-right resize grip (matching screenshot)
+local resizeGrip = Instance.new("TextButton")
+resizeGrip.Size = UDim2.fromOffset(16, 16)
+resizeGrip.Position = UDim2.new(1, -16, 1, -16)
+resizeGrip.BackgroundTransparency = 1
+resizeGrip.Text = "//"
+resizeGrip.TextColor3 = THEME.TextSecondary
+resizeGrip.Font = Enum.Font.GothamBold
+resizeGrip.TextSize = 10
+resizeGrip.ZIndex = 8
+resizeGrip.Parent = mainFrame
+
+do
+	local dragging, dragStart, frameStart = false, nil, nil
+	local resizing, resizeStart, sizeStart = false, nil, nil
+
+	trackConn(topBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, frameStart = true, input.Position, mainFrame.Position
+		end
+	end))
+
+	trackConn(resizeGrip.InputBegan:Connect(function(input)
+		if not isMinimized and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			resizing, resizeStart, sizeStart = true, input.Position, mainFrame.Size
+		end
+	end))
+
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			if dragging and dragStart and frameStart then
+				local delta = input.Position - dragStart
+				mainFrame.Position = UDim2.new(frameStart.X.Scale, frameStart.X.Offset + delta.X, frameStart.Y.Scale, frameStart.Y.Offset + delta.Y)
+			elseif resizing and resizeStart and sizeStart then
+				local delta = input.Position - resizeStart
+				local newW = math.max(460, sizeStart.X.Offset + delta.X)
+				local newH = math.max(300, sizeStart.Y.Offset + delta.Y)
+				mainFrame.Size = UDim2.fromOffset(newW, newH)
+				savedSize = mainFrame.Size
+			end
+		end
+	end))
+
+	trackConn(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+			resizing = false
+		end
+	end))
+end
+
+-- ============================================================================
+-- GAMEPLAY & AUTOMATION LOGIC
+-- ============================================================================
 local function resetUpgradeProgressIfRebirthed()
 	local cost = getRebirthCost()
 	if cost ~= nil then
@@ -551,11 +1028,11 @@ local function performAutoBuyCrate()
 
 	if not tier6HatCrateInst or not tier6HatCrateInst.Parent then
 		local cf = ReplicatedStorage:FindFirstChild("Crates")
-		tier6HatCrateInst = cf and cf:FindFirstChild(TARGET_CRATE_NAME)
+		tier6HatCrateInst = cf and cf:FindFirstChild(CONFIG.TARGET_CRATE_NAME)
 	end
-	local crateInst = tier6HatCrateInst or TARGET_CRATE_NAME
+	local crateInst = tier6HatCrateInst or CONFIG.TARGET_CRATE_NAME
 	local amountBefore = getTier6HatAmount()
-	runtime.lastBuyCrateStatus = "Buying Tier6Hat (1500 Rubies)..."
+	runtime.lastBuyCrateStatus = "Buying " .. CONFIG.TARGET_CRATE_NAME .. "..."
 	setStatus(runtime.lastBuyCrateStatus)
 
 	local ok, callErr = pcall(function()
@@ -571,13 +1048,15 @@ local function performAutoBuyCrate()
 	while runtime.active and os.clock() < deadline do
 		local amountAfter = getTier6HatAmount()
 		if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
-			runtime.lastBuyCrateStatus = "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+			runtime.cratesBoughtCount += math.max(1, amountAfter - (amountBefore or 0))
+			runtime.lastBuyCrateStatus = "Bought " .. CONFIG.TARGET_CRATE_NAME .. " (" .. tostring(amountAfter) .. ")"
 			return true, runtime.lastBuyCrateStatus
 		end
 		task.wait(0.06)
 	end
 
-	runtime.lastBuyCrateStatus = "Bought/Fired Tier6Hat"
+	runtime.cratesBoughtCount += 1
+	runtime.lastBuyCrateStatus = "Bought/Fired " .. CONFIG.TARGET_CRATE_NAME
 	return true, runtime.lastBuyCrateStatus
 end
 
@@ -597,7 +1076,7 @@ local function resolveTier6HatCrateInst()
 		return tier6HatCrateInst
 	end
 	local cf = ReplicatedStorage:FindFirstChild("Crates")
-	tier6HatCrateInst = cf and cf:FindFirstChild(TARGET_CRATE_NAME)
+	tier6HatCrateInst = cf and cf:FindFirstChild(CONFIG.TARGET_CRATE_NAME)
 	return tier6HatCrateInst
 end
 
@@ -609,11 +1088,11 @@ end
 
 local function performAutoOpenCrate()
 	local ownedCrates = getTier6HatAmount()
-	if ownedCrates ~= nil and ownedCrates <= 0 then return false, "No Tier6Hat crates to open" end
-	setStatus("Opening Tier6Hat crate...")
+	if ownedCrates ~= nil and ownedCrates <= 0 then return false, "No " .. CONFIG.TARGET_CRATE_NAME .. " crates to open" end
+	setStatus("Opening " .. CONFIG.TARGET_CRATE_NAME .. " crate...")
 	local opened = confirmChooseOpenIfVisible()
 	local openRemote = resolveOpenCrateRemote()
-	local crateInst = resolveTier6HatCrateInst() or TARGET_CRATE_NAME
+	local crateInst = resolveTier6HatCrateInst() or CONFIG.TARGET_CRATE_NAME
 
 	if openRemote then
 		local ok, err = pcall(function()
@@ -628,7 +1107,7 @@ local function performAutoOpenCrate()
 					task.wait(0.05)
 					openRemote:FireServer(crateInst)
 					task.wait(0.05)
-					openRemote:FireServer(TARGET_CRATE_NAME)
+					openRemote:FireServer(CONFIG.TARGET_CRATE_NAME)
 				elseif openRemote:IsA("RemoteFunction") then
 					openRemote:InvokeServer(crateInst, 1)
 				end
@@ -651,30 +1130,35 @@ local function performAutoOpenCrate()
 				setStatus("Spinning crate...")
 			elseif sawSpin then
 				task.wait(0.2)
-				return true, "Opened Tier6Hat crate"
+				runtime.cratesOpenedCount += 1
+				return true, "Opened " .. CONFIG.TARGET_CRATE_NAME .. " crate"
 			end
 			task.wait(0.12)
 		end
-		return true, "Opened Tier6Hat crate"
+		runtime.cratesOpenedCount += 1
+		return true, "Opened " .. CONFIG.TARGET_CRATE_NAME .. " crate"
 	end
 	return false, "Open crate failed"
 end
 
+-- Non-stiff teleportation: avoids anchoring root or forcing GettingUp which freezes animations
 local function moveToCFrameSafe(cf, yLift)
 	local char, root = player.Character, getRootPart()
 	if not char or not root or not cf then return false end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then hum.PlatformStand = false; hum.Sit = false end
+
+	restoreCharacterMovementState(char)
 	local _, yRot = cf:ToEulerAnglesYXZ()
-	root.Anchored = true
-	zeroCharacterVelocities(char, root)
-	root.CFrame = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
-	task.wait(0.06)
-	zeroCharacterVelocities(char, root)
-	root.Anchored = false
-	if hum then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
-	task.wait(0.03)
-	zeroCharacterVelocities(char, root)
+	local targetCf = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
+
+	pcall(function()
+		char:PivotTo(targetCf)
+	end)
+	if (root.Position - targetCf.Position).Magnitude > 1.0 then
+		root.CFrame = targetCf
+	end
+
+	task.wait(0.05)
+	restoreCharacterMovementState(char)
 	return true
 end
 
@@ -682,7 +1166,7 @@ local function walkToSandBlock(aboveSandCf)
 	local char, root = player.Character, getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not char or not root or not hum or not aboveSandCf then return false end
-	hum.PlatformStand = false; hum.Sit = false; root.Anchored = false
+	restoreCharacterMovementState(char)
 
 	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
@@ -787,9 +1271,9 @@ local function readCurrentTimerSeconds()
 end
 
 local function getSandBlockParts()
-	-- Rebuild at most every 2 seconds; discard removed parts while using the cache.
 	local now = os.clock()
-	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
+	local ttl = runtime.sandPartCacheTtl or CONFIG.SAND_FOLDER_CACHE_TTL
+	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < ttl then
 		local valid = {}
 		for _, part in ipairs(runtime.sandPartCache) do
 			if part and part.Parent and part:IsA("BasePart") then
@@ -801,6 +1285,7 @@ local function getSandBlockParts()
 	end
 
 	local parts = {}
+	local usedFallback = false
 	local folder = workspace:FindFirstChild("SandBlocks")
 	if folder then
 		for _, d in ipairs(folder:GetDescendants()) do
@@ -808,6 +1293,7 @@ local function getSandBlockParts()
 		end
 	end
 	if #parts == 0 then
+		usedFallback = true
 		for _, d in ipairs(workspace:GetDescendants()) do
 			if d:IsA("BasePart") and d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
 				table.insert(parts, d)
@@ -816,6 +1302,7 @@ local function getSandBlockParts()
 	end
 	runtime.sandPartCache = parts
 	runtime.sandPartCacheAt = now
+	runtime.sandPartCacheTtl = usedFallback and CONFIG.SAND_FALLBACK_CACHE_TTL or CONFIG.SAND_FOLDER_CACHE_TTL
 	return parts
 end
 
@@ -834,6 +1321,7 @@ local function findAboveNearestSandBlock(currentPos)
 end
 
 local function runBackgroundTimerReturn()
+	if runtime.busy then return end
 	local now = os.clock()
 	local secs = readCurrentTimerSeconds()
 	if secs ~= nil and secs > 0 then
@@ -849,12 +1337,12 @@ local function runBackgroundTimerReturn()
 	local hitZero = (secs ~= nil and secs <= 0) or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
 	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
-		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
+		runtime.timerReturnCooldownUntil = now + CONFIG.TIMER_WALK_DELAY_SECONDS + 4.0
 		runtime.lastTimerSeconds = nil
 		local prevPhase = runtime.phase
 		runtime.phase = "timer_return"
 
-		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+		local waitEnd = os.clock() + CONFIG.TIMER_WALK_DELAY_SECONDS
 		while runtime.active and os.clock() < waitEnd do
 			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand walk...")
 			task.wait(0.25)
@@ -893,12 +1381,14 @@ local function performAutoSell()
 	local returnCf = root.CFrame + Vector3.new(0, 1.5, 0)
 	local coinsBefore = getPlayerCoins()
 	setStatus("Selling...")
+
 	local function fireSell()
 		pcall(function()
 			if areaSellRemote:IsA("RemoteEvent") then areaSellRemote:FireServer()
 			elseif areaSellRemote:IsA("RemoteFunction") then areaSellRemote:InvokeServer() end
 		end)
 	end
+
 	fireSell()
 	task.wait(0.15)
 	local coinsAfter = getPlayerCoins()
@@ -906,23 +1396,32 @@ local function performAutoSell()
 		runtime.backpackFullSignal = false
 		return true, "Sold in place"
 	end
+
 	local hutCf = findNearestSellHut(root.Position)
 	if not hutCf then
 		runtime.backpackFullSignal = false
 		return false, "SellHut not found"
 	end
-	setStatus("Moving to SellHut...")
-	moveToCFrameSafe(hutCf, 3.5)
-	local sellEnd = os.clock() + 1.5
-	while runtime.active and runtime.autoSell and os.clock() < sellEnd do
-		fireSell()
-		task.wait(0.2)
-		local cNow = getPlayerCoins()
-		if not isBackpackFull() or (coinsBefore ~= nil and cNow ~= nil and cNow > coinsBefore) then break end
-	end
-	setStatus("Returning...")
-	moveToCFrameSafe(returnCf, 2.5)
+
+	local okAction, msgAction = pcall(function()
+		setStatus("Moving to SellHut...")
+		moveToCFrameSafe(hutCf, 3.5)
+		local sellEnd = os.clock() + 1.5
+		while runtime.active and runtime.autoSell and os.clock() < sellEnd do
+			fireSell()
+			task.wait(0.2)
+			local cNow = getPlayerCoins()
+			if not isBackpackFull() or (coinsBefore ~= nil and cNow ~= nil and cNow > coinsBefore) then break end
+		end
+		setStatus("Returning...")
+		moveToCFrameSafe(returnCf, 2.5)
+	end)
+
+	restoreCharacterMovementState(player.Character)
 	runtime.backpackFullSignal = false
+	if not okAction then
+		return false, "Sell error: " .. tostring(msgAction)
+	end
 	return true, "Sold & returned"
 end
 
@@ -1002,9 +1501,11 @@ local function equipSlotOne(itemName)
 			end
 		end
 		if tool then
-			if char and char:FindFirstChild(tool.Name) then return true end
+			local curChar = player.Character
+			if curChar and curChar:FindFirstChild(tool.Name) then return true end
 			pcall(function() hum:EquipTool(tool) end)
-			if char and char:FindFirstChild(tool.Name) then return true end
+			curChar = player.Character
+			if curChar and curChar:FindFirstChild(tool.Name) then return true end
 		end
 	end
 	pcall(function()
@@ -1014,7 +1515,8 @@ local function equipSlotOne(itemName)
 			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
 		end
 	end)
-	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
+	local liveChar = player.Character
+	return (itemName and liveChar and liveChar:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
 reEquipDigToolAfterRebirth = function(maxWait)
@@ -1026,7 +1528,6 @@ reEquipDigToolAfterRebirth = function(maxWait)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
 
-		-- Only a tool with RemoteClick is considered a usable digging tool.
 		if char then
 			for _, equipped in ipairs(char:GetChildren()) do
 				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then
@@ -1050,7 +1551,6 @@ reEquipDigToolAfterRebirth = function(maxWait)
 					hum:EquipTool(candidate)
 				end)
 
-				-- EquipTool and replication are asynchronous; wait for this exact tool.
 				local equipEnd = math.min(deadline, os.clock() + 1.0)
 				while runtime.active and os.clock() < equipEnd do
 					local currentChar = player.Character
@@ -1238,7 +1738,7 @@ local function queryRemoteOwnership(itemName)
 	local key = string.lower(itemName)
 	local now = os.clock()
 	local cached = runtime.ownershipQueryCache[key]
-	if cached and now - cached.time < 8.0 then
+	if cached and now - cached.time < CONFIG.OWNERSHIP_CACHE_TTL then
 		return cached.value
 	end
 
@@ -1265,7 +1765,8 @@ local function ensureLatestBoughtEquippedOnce(category)
 			return true
 		end
 		equipSlotOne(latest.name)
-		if char and char:FindFirstChild(latest.name) then
+		local freshChar = player.Character
+		if freshChar and freshChar:FindFirstChild(latest.name) then
 			runtime.equippedLatestForCategory.Shovel = true
 			return true
 		end
@@ -1344,7 +1845,6 @@ local function tryUpgradeSmart()
 	if ok then
 		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
-		-- A previous "not owned" answer must not hide the result of this purchase.
 		runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
 		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
 			runtime.ownedCache[string.lower(chosen.name)] = true
@@ -1388,11 +1888,17 @@ end
 local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = true
 	runtime.phase = phaseName
-	local ok, msg = actionFn()
-	setStatus(msg)
-	onDone(ok)
+	local okCall, actionOk, msg = pcall(actionFn)
+	if okCall then
+		setStatus(msg)
+		if onDone then onDone(actionOk) end
+	else
+		setStatus("Error (" .. phaseName .. "): " .. tostring(actionOk))
+		if onDone then onDone(false) end
+	end
 	runtime.phase = "idle"
 	runtime.busy = false
+	return okCall and actionOk
 end
 
 -- Always-on background watcher for 0:00 timer, 20s wait, & nearest SandBlocks walk
@@ -1405,6 +1911,14 @@ task.spawn(function()
 	end
 end)
 
+-- Periodic UI live stat refresh (Coins, Rubies, Shovel)
+task.spawn(function()
+	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+		pcall(refreshStatusCard)
+		task.wait(0.5)
+	end
+end)
+
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
@@ -1412,16 +1926,22 @@ task.spawn(function()
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				local dug, digErr = performAutoDig()
+				local canWriteStatus = (not runtime.busy)
+					and runtime.phase ~= "sell"
+					and runtime.phase ~= "rebirth"
+					and runtime.phase ~= "timer_return"
+					and not runtime.autoBuyCrate
+
 				if dug then
-					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
+					if canWriteStatus then
 						setStatus("Digging under you")
 					end
-					runtime.digCooldownUntil = now + 0.25
+					runtime.digCooldownUntil = now + CONFIG.DIG_COOLDOWN_SUCCESS
 				else
-					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
+					if canWriteStatus then
 						setStatus("Dig: " .. tostring(digErr))
 					end
-					runtime.digCooldownUntil = now + 0.5
+					runtime.digCooldownUntil = now + CONFIG.DIG_COOLDOWN_FAIL
 				end
 			end
 			task.wait(0.1)
@@ -1443,7 +1963,9 @@ task.spawn(function()
 			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
 				local coins, needed = getPlayerCoins(), getRebirthCost()
 				if coins ~= nil and needed ~= nil and coins >= needed then
-					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb) runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15) end)
+					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb)
+						runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15)
+					end)
 					return
 				elseif coins == nil then
 					setStatus("Cannot read coins")
@@ -1452,32 +1974,47 @@ task.spawn(function()
 			end
 
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil and isBackpackFull() then
-				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 0.4 end)
+				runLockedPhase("sell", performAutoSell, function()
+					runtime.sellCooldownUntil = os.clock() + 0.4
+				end)
 				return
 			end
 
 			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
-				runLockedPhase("upgrade", tryUpgradeSmart, function(up) runtime.upgradeCooldownUntil = os.clock() + (up and 0.2 or 0.5) end)
+				local upgraded = runLockedPhase("upgrade", tryUpgradeSmart, function(up)
+					runtime.upgradeCooldownUntil = os.clock() + (up and 0.2 or 0.5)
+				end)
+				if upgraded then return end
 			end
 
 			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
-				runLockedPhase("buy_crate", performAutoBuyCrate, function(b) runtime.buyCrateCooldownUntil = os.clock() + (b and 0.35 or 1.0) end)
+				local bought = runLockedPhase("buy_crate", performAutoBuyCrate, function(b)
+					runtime.buyCrateCooldownUntil = os.clock() + (b and 0.35 or 1.0)
+				end)
+				if bought then return end
 			elseif runtime.autoBuyCrate and not runtime.busy and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
 				setStatus(runtime.lastBuyCrateStatus)
 			end
 
 			if runtime.autoOpenCrate and not runtime.busy and now >= runtime.openCrateCooldownUntil then
-				runLockedPhase("open_crate", performAutoOpenCrate, function(o) runtime.openCrateCooldownUntil = os.clock() + (o and 0.35 or 1.0) end)
+				local opened = runLockedPhase("open_crate", performAutoOpenCrate, function(o)
+					runtime.openCrateCooldownUntil = os.clock() + (o and 0.35 or 1.0)
+				end)
+				if opened then return end
 			end
 
 			if runtime.phase ~= "timer_return" and not runtime.busy then
-				if not anyToggleEnabled() then setStatus("Idle")
-				elseif not runtime.autoDig and runtime.autoSell and not isBackpackFull() and not runtime.autoBuyCrate then setStatus("Auto Sell: Ready") end
+				if not anyToggleEnabled() then
+					setStatus("Idle")
+				elseif not runtime.autoDig and runtime.autoSell and not isBackpackFull() and not runtime.autoBuyCrate then
+					setStatus("Auto Sell: Ready")
+				end
 			end
 		end)
 
 		if not okTick then
 			runtime.busy, runtime.phase = false, "idle"
+			restoreCharacterMovementState(player.Character)
 			setStatus("Error: " .. tostring(tickErr))
 		end
 		task.wait(0.1)
