@@ -248,7 +248,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.25"
+titleBar.Text = "SAND AUTO HUB v6.26"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -1132,6 +1132,11 @@ local function ensureLatestBoughtEquippedOnce(category)
 			return true
 		end
 		if runtime.equippedLatestForCategory.Shovel then return true end
+		-- Do not override or unequip whatever tool/shovel is already equipped after rebirth
+		if char and char:FindFirstChildOfClass("Tool") then
+			runtime.equippedLatestForCategory.Shovel = true
+			return true
+		end
 		equipSlotOne(latest.name)
 		if char and char:FindFirstChild(latest.name) then
 			runtime.equippedLatestForCategory.Shovel = true
