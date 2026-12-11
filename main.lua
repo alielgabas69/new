@@ -248,7 +248,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.26"
+titleBar.Text = "SAND AUTO HUB v6.27"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -952,6 +952,46 @@ local function equipSlotOne(itemName)
 	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
+local function reEquipDigToolAfterRebirth()
+	local deadline = os.clock() + 1.2
+	while runtime.active and os.clock() < deadline do
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = player:FindFirstChildOfClass("Backpack")
+		if char and char:FindFirstChildOfClass("Tool") then
+			return true
+		end
+		if hum and backpack then
+			local candidate
+			for _, c in ipairs(backpack:GetChildren()) do
+				if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
+					candidate = c
+					break
+				end
+			end
+			if not candidate then
+				for _, c in ipairs(backpack:GetChildren()) do
+					if c:IsA("Tool") then
+						local ln = string.lower(c.Name)
+						if not (string.find(ln, "bag", 1, true) or string.find(ln, "canister", 1, true) or string.find(ln, "pack", 1, true) or string.find(ln, "storage", 1, true) or string.find(ln, "vault", 1, true) or string.find(ln, "safe", 1, true) or string.find(ln, "bucket", 1, true) or string.find(ln, "crate", 1, true)) then
+							candidate = c
+							break
+						end
+					end
+				end
+			end
+			if candidate then
+				pcall(function() hum:EquipTool(candidate) end)
+				if char and char:FindFirstChild(candidate.Name) then
+					return true
+				end
+			end
+		end
+		task.wait(0.15)
+	end
+	return false
+end
+
 local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
@@ -1132,7 +1172,6 @@ local function ensureLatestBoughtEquippedOnce(category)
 			return true
 		end
 		if runtime.equippedLatestForCategory.Shovel then return true end
-		-- Do not override or unequip whatever tool/shovel is already equipped after rebirth
 		if char and char:FindFirstChildOfClass("Tool") then
 			runtime.equippedLatestForCategory.Shovel = true
 			return true
@@ -1247,6 +1286,7 @@ local function tryRebirth(coins)
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
 			closeGiveRewardPopup()
+			reEquipDigToolAfterRebirth()
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
