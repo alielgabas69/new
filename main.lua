@@ -136,11 +136,13 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 end
 
 pcall(function()
-	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
+	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" and not _G.SandHubOpenCrateHooked then
+		_G.SandHubOpenCrateHooked = true
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-			if runtime.active and getnamecallmethod() == "FireServer" and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
-				runtime.capturedOpenArgs = table.pack(...)
+			local cur = _G.SandHubRuntime
+			if cur and cur.active and getnamecallmethod() == "FireServer" and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
+				cur.capturedOpenArgs = table.pack(...)
 			end
 			return oldNamecall(self, ...)
 		end)
@@ -476,7 +478,7 @@ end
 local function resetUpgradeProgressIfRebirthed()
 	local cost = getRebirthCost()
 	if cost ~= nil then
-		if runtime.lastKnownRebirthCost ~= nil and cost > runtime.lastKnownRebirthCost then
+		if runtime.lastKnownRebirthCost ~= nil and cost ~= runtime.lastKnownRebirthCost then
 			resetUpgradeProgress()
 		end
 		runtime.lastKnownRebirthCost = cost
@@ -650,13 +652,13 @@ local function walkToSandBlock(aboveSandCf)
 	local ok = pcall(function() path:ComputeAsync(root.Position, standGoal) end)
 	if ok and path.Status == Enum.PathStatus.Success then
 		for i, wp in ipairs(path:GetWaypoints()) do
-			if i >= 2 and runtime.active then
+			if i >= 2 and runtime.active and runtime.phase == "timer_return" then
 				local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
 				if not curRoot or not curHum then break end
 				if wp.Action == Enum.PathWaypointAction.Jump then curHum.Jump = true end
 				curHum:MoveTo(wp.Position)
 				local wpEnd = os.clock() + 2.5
-				while runtime.active and os.clock() < wpEnd do
+				while runtime.active and runtime.phase == "timer_return" and os.clock() < wpEnd do
 					local rNow = getRootPart()
 					if not rNow or (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude <= 3.5 then break end
 					task.wait(0.08)
@@ -665,8 +667,8 @@ local function walkToSandBlock(aboveSandCf)
 		end
 	end
 
-	local walkEnd = os.clock() + 12.0
-	while runtime.active and os.clock() < walkEnd do
+	local walkEnd = os.clock() + 6.0
+	while runtime.active and runtime.phase == "timer_return" and os.clock() < walkEnd do
 		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
 		if not curRoot or not curHum then break end
 		local rem = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
@@ -910,7 +912,7 @@ local function performAutoDig()
 	end
 	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
 		runtime.digToolEquipRetryUntil = os.clock() + 1.0
-		reEquipDigToolAfterRebirth(5.0)
+		reEquipDigToolAfterRebirth(2.0)
 		char = player.Character
 		root = getRootPart()
 		if not char or not root then return false, "No character" end
@@ -984,7 +986,7 @@ local function equipSlotOne(itemName)
 end
 
 reEquipDigToolAfterRebirth = function(maxWait)
-	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
+	local deadline = os.clock() + (tonumber(maxWait) or 5.0)
 	local lastAttemptAt = 0
 
 	while runtime.active and os.clock() < deadline do
@@ -1019,7 +1021,7 @@ reEquipDigToolAfterRebirth = function(maxWait)
 					hum:EquipTool(candidate)
 				end)
 
-				local equipEnd = math.min(deadline, os.clock() + 1.0)
+				local equipEnd = math.min(deadline, os.clock() + 0.6)
 				while runtime.active and os.clock() < equipEnd do
 					local currentChar = player.Character
 					if currentChar and candidate.Parent == currentChar then
@@ -1068,7 +1070,7 @@ end))
 trackConn(player.CharacterAdded:Connect(function()
 	if not runtime.active then return end
 	task.spawn(function()
-		reEquipDigToolAfterRebirth(10.0)
+		reEquipDigToolAfterRebirth(5.0)
 	end)
 end))
 
@@ -1350,7 +1352,7 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local equipped = reEquipDigToolAfterRebirth(12.0)
+			local equipped = reEquipDigToolAfterRebirth(5.0)
 			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 0.5)
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
@@ -1388,7 +1390,7 @@ task.spawn(function()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
 					runtime.digToolEquipRetryUntil = now + 0.75
-					reEquipDigToolAfterRebirth(3.0)
+					reEquipDigToolAfterRebirth(2.0)
 				end
 				local dug, digErr = performAutoDig()
 				if dug then
