@@ -16,7 +16,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local CONFIG = {
 	HUB_TITLE = "Treasure Hunt Simulator",
-	HUB_SUBTITLE = "v6.29  SAND AUTO HUB",
+	HUB_SUBTITLE = "v6.30  SAND AUTO HUB",
 	DEFAULT_CRATE_COST_RUBIES = 1500,
 	TARGET_CRATE_NAME = "Tier6Hat",
 	TIMER_WALK_DELAY_SECONDS = 20,
@@ -118,7 +118,7 @@ local function cleanupConns()
 	clearDict(runtime.connections)
 end
 
--- Ensures the character never gets stuck in a stiff/unanimated state after teleports or respawns
+-- Non-stiff character state helper
 local function restoreCharacterMovementState(char)
 	char = char or player.Character
 	if not char then return end
@@ -343,7 +343,7 @@ local function getRebirthCost()
 end
 
 -- ============================================================================
--- MODERN SIDEBAR UI (Matching Screenshot Theme)
+-- MODERN SIDEBAR UI (Matching Screenshot Theme + Working Collapsible Arrows)
 -- ============================================================================
 local THEME = {
 	WindowBg = Color3.fromRGB(24, 26, 31),
@@ -368,10 +368,10 @@ screenGui.DisplayOrder = 999999
 screenGui.IgnoreGuiInset = true
 screenGui.Parent = uiParent
 
-local WIN_W, WIN_H = 540, 385
+local WIN_W, WIN_H = 560, 400
 local mainFrame = Instance.new("Frame")
 mainFrame.Size = UDim2.fromOffset(WIN_W, WIN_H)
-mainFrame.Position = UDim2.fromOffset(120, 90)
+mainFrame.Position = UDim2.fromOffset(110, 85)
 mainFrame.BackgroundColor3 = THEME.WindowBg
 mainFrame.BorderSizePixel = 0
 mainFrame.ClipsDescendants = true
@@ -390,7 +390,7 @@ topBar.Size = UDim2.new(1, 0, 0, 42)
 topBar.BackgroundColor3 = THEME.TopBarBg
 topBar.BorderSizePixel = 0
 topBar.Active = true
-topBar.ZIndex = 3
+topBar.ZIndex = 10
 topBar.Parent = mainFrame
 
 local topDivider = Instance.new("Frame")
@@ -398,31 +398,31 @@ topDivider.Size = UDim2.new(1, 0, 0, 1)
 topDivider.Position = UDim2.new(0, 0, 1, -1)
 topDivider.BackgroundColor3 = THEME.CardBorder
 topDivider.BorderSizePixel = 0
-topDivider.ZIndex = 4
+topDivider.ZIndex = 11
 topDivider.Parent = topBar
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(0, 210, 1, 0)
-titleLabel.Position = UDim2.fromOffset(16, 0)
+titleLabel.Size = UDim2.new(0, 215, 1, 0)
+titleLabel.Position = UDim2.fromOffset(18, 0)
 titleLabel.BackgroundTransparency = 1
 titleLabel.Text = CONFIG.HUB_TITLE
 titleLabel.TextColor3 = THEME.TextPrimary
 titleLabel.Font = Enum.Font.GothamBold
-titleLabel.TextSize = 15
+titleLabel.TextSize = 14
 titleLabel.TextXAlignment = Enum.TextXAlignment.Left
-titleLabel.ZIndex = 4
+titleLabel.ZIndex = 11
 titleLabel.Parent = topBar
 
 local subTitleLabel = Instance.new("TextLabel")
-subTitleLabel.Size = UDim2.new(0, 180, 1, 0)
-subTitleLabel.Position = UDim2.fromOffset(224, 1)
+subTitleLabel.Size = UDim2.new(0, 190, 1, 0)
+subTitleLabel.Position = UDim2.fromOffset(234, 1)
 subTitleLabel.BackgroundTransparency = 1
 subTitleLabel.Text = CONFIG.HUB_SUBTITLE
 subTitleLabel.TextColor3 = THEME.TextSecondary
 subTitleLabel.Font = Enum.Font.Gotham
 subTitleLabel.TextSize = 11
 subTitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-subTitleLabel.ZIndex = 4
+subTitleLabel.ZIndex = 11
 subTitleLabel.Parent = topBar
 
 local function makeHeaderBtn(symbol, rightOffset)
@@ -435,7 +435,7 @@ local function makeHeaderBtn(symbol, rightOffset)
 	btn.Font = Enum.Font.GothamBold
 	btn.TextSize = symbol == "X" and 14 or 16
 	btn.AutoButtonColor = false
-	btn.ZIndex = 5
+	btn.ZIndex = 12
 	btn.Parent = topBar
 
 	trackConn(btn.MouseEnter:Connect(function()
@@ -455,16 +455,17 @@ local bodyContainer = Instance.new("Frame")
 bodyContainer.Size = UDim2.new(1, 0, 1, -42)
 bodyContainer.Position = UDim2.fromOffset(0, 42)
 bodyContainer.BackgroundTransparency = 1
-bodyContainer.ZIndex = 3
+bodyContainer.ZIndex = 4
 bodyContainer.Parent = mainFrame
 
 -- Left Sidebar
-local SIDEBAR_W = 148
+local SIDEBAR_W = 152
 local sidebar = Instance.new("Frame")
+sidebar.Name = "Sidebar"
 sidebar.Size = UDim2.new(0, SIDEBAR_W, 1, 0)
 sidebar.BackgroundColor3 = THEME.SidebarBg
 sidebar.BorderSizePixel = 0
-sidebar.ZIndex = 3
+sidebar.ZIndex = 6
 sidebar.Parent = bodyContainer
 
 local sideDivider = Instance.new("Frame")
@@ -472,7 +473,7 @@ sideDivider.Size = UDim2.new(0, 1, 1, 0)
 sideDivider.Position = UDim2.new(1, -1, 0, 0)
 sideDivider.BackgroundColor3 = THEME.CardBorder
 sideDivider.BorderSizePixel = 0
-sideDivider.ZIndex = 4
+sideDivider.ZIndex = 8
 sideDivider.Parent = sidebar
 
 local navLayout = Instance.new("UIListLayout")
@@ -488,18 +489,17 @@ navPad.Parent = sidebar
 
 -- Content Area (Right)
 local contentHolder = Instance.new("Frame")
+contentHolder.Name = "ContentHolder"
 contentHolder.Size = UDim2.new(1, -SIDEBAR_W, 1, 0)
 contentHolder.Position = UDim2.fromOffset(SIDEBAR_W, 0)
 contentHolder.BackgroundTransparency = 1
-contentHolder.ZIndex = 3
+contentHolder.ZIndex = 5
 contentHolder.Parent = bodyContainer
 
 local tabPages = {}
 local navButtons = {}
-local activeTabName = nil
 
 local function switchTab(tabName)
-	activeTabName = tabName
 	for name, page in pairs(tabPages) do
 		page.Visible = (name == tabName)
 	end
@@ -508,12 +508,12 @@ local function switchTab(tabName)
 		info.btn.BackgroundColor3 = isSelected and THEME.NavActiveBg or THEME.SidebarBg
 		info.btn.BackgroundTransparency = isSelected and 0 or 1
 		info.accent.Visible = isSelected
-		info.icon.TextColor3 = isSelected and THEME.AccentBlue or THEME.TextSecondary
+		info.badge.TextColor3 = isSelected and THEME.AccentBlue or THEME.TextSecondary
 		info.label.TextColor3 = isSelected and THEME.TextPrimary or THEME.TextSecondary
 	end
 end
 
-local function createTab(tabName, glyph, orderIdx)
+local function createTab(tabName, badgeText, orderIdx)
 	local navBtn = Instance.new("TextButton")
 	navBtn.Name = "Nav_" .. tabName
 	navBtn.LayoutOrder = orderIdx
@@ -523,7 +523,7 @@ local function createTab(tabName, glyph, orderIdx)
 	navBtn.BorderSizePixel = 0
 	navBtn.Text = ""
 	navBtn.AutoButtonColor = false
-	navBtn.ZIndex = 4
+	navBtn.ZIndex = 7
 	navBtn.Parent = sidebar
 	Instance.new("UICorner", navBtn).CornerRadius = UDim.new(0, 7)
 
@@ -533,31 +533,31 @@ local function createTab(tabName, glyph, orderIdx)
 	accentBar.BackgroundColor3 = THEME.AccentBlue
 	accentBar.BorderSizePixel = 0
 	accentBar.Visible = false
-	accentBar.ZIndex = 5
+	accentBar.ZIndex = 8
 	accentBar.Parent = navBtn
 	Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
 
-	local iconLbl = Instance.new("TextLabel")
-	iconLbl.Size = UDim2.fromOffset(22, 22)
-	iconLbl.Position = UDim2.new(0, 12, 0.5, -11)
-	iconLbl.BackgroundTransparency = 1
-	iconLbl.Text = glyph
-	iconLbl.TextColor3 = THEME.TextSecondary
-	iconLbl.Font = Enum.Font.GothamBold
-	iconLbl.TextSize = 14
-	iconLbl.ZIndex = 5
-	iconLbl.Parent = navBtn
+	local badgeLbl = Instance.new("TextLabel")
+	badgeLbl.Size = UDim2.fromOffset(22, 22)
+	badgeLbl.Position = UDim2.new(0, 10, 0.5, -11)
+	badgeLbl.BackgroundTransparency = 1
+	badgeLbl.Text = badgeText
+	badgeLbl.TextColor3 = THEME.TextSecondary
+	badgeLbl.Font = Enum.Font.GothamBold
+	badgeLbl.TextSize = 11
+	badgeLbl.ZIndex = 8
+	badgeLbl.Parent = navBtn
 
 	local txtLbl = Instance.new("TextLabel")
-	txtLbl.Size = UDim2.new(1, -42, 1, 0)
-	txtLbl.Position = UDim2.fromOffset(38, 0)
+	txtLbl.Size = UDim2.new(1, -38, 1, 0)
+	txtLbl.Position = UDim2.fromOffset(34, 0)
 	txtLbl.BackgroundTransparency = 1
 	txtLbl.Text = tabName
 	txtLbl.TextColor3 = THEME.TextSecondary
 	txtLbl.Font = Enum.Font.GothamMedium
 	txtLbl.TextSize = 13
 	txtLbl.TextXAlignment = Enum.TextXAlignment.Left
-	txtLbl.ZIndex = 5
+	txtLbl.ZIndex = 8
 	txtLbl.Parent = navBtn
 
 	local page = Instance.new("ScrollingFrame")
@@ -570,7 +570,7 @@ local function createTab(tabName, glyph, orderIdx)
 	page.CanvasSize = UDim2.fromOffset(0, 0)
 	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	page.Visible = false
-	page.ZIndex = 4
+	page.ZIndex = 6
 	page.Parent = contentHolder
 
 	local pagePad = Instance.new("UIPadding")
@@ -586,7 +586,7 @@ local function createTab(tabName, glyph, orderIdx)
 	pageLayout.Parent = page
 
 	tabPages[tabName] = page
-	navButtons[tabName] = { btn = navBtn, accent = accentBar, icon = iconLbl, label = txtLbl }
+	navButtons[tabName] = { btn = navBtn, accent = accentBar, badge = badgeLbl, label = txtLbl }
 
 	trackConn(navBtn.Activated:Connect(function()
 		switchTab(tabName)
@@ -595,20 +595,23 @@ local function createTab(tabName, glyph, orderIdx)
 	return page
 end
 
-local function addSectionBanner(parentPage, sectionTitle, orderIdx)
-	local banner = Instance.new("Frame")
-	banner.LayoutOrder = orderIdx
-	banner.Size = UDim2.new(1, 0, 0, 34)
-	banner.BackgroundColor3 = THEME.TopBarBg
-	banner.BorderSizePixel = 0
-	banner.ZIndex = 4
-	banner.Parent = parentPage
-	Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 7)
+-- Clickable collapsible section header: clicking toggles arrow ("v" <-> ">") and hides/shows member cards
+local function createCollapsibleSection(parentPage, sectionTitle, orderIdx)
+	local bannerBtn = Instance.new("TextButton")
+	bannerBtn.LayoutOrder = orderIdx
+	bannerBtn.Size = UDim2.new(1, 0, 0, 34)
+	bannerBtn.BackgroundColor3 = THEME.TopBarBg
+	bannerBtn.BorderSizePixel = 0
+	bannerBtn.Text = ""
+	bannerBtn.AutoButtonColor = false
+	bannerBtn.ZIndex = 7
+	bannerBtn.Parent = parentPage
+	Instance.new("UICorner", bannerBtn).CornerRadius = UDim.new(0, 7)
 
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = THEME.CardBorder
 	stroke.Thickness = 1
-	stroke.Parent = banner
+	stroke.Parent = bannerBtn
 
 	local arrow = Instance.new("TextLabel")
 	arrow.Size = UDim2.fromOffset(20, 20)
@@ -617,9 +620,9 @@ local function addSectionBanner(parentPage, sectionTitle, orderIdx)
 	arrow.Text = "v"
 	arrow.TextColor3 = THEME.AccentBlue
 	arrow.Font = Enum.Font.GothamBold
-	arrow.TextSize = 12
-	arrow.ZIndex = 5
-	arrow.Parent = banner
+	arrow.TextSize = 13
+	arrow.ZIndex = 8
+	arrow.Parent = bannerBtn
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Size = UDim2.new(1, -38, 1, 0)
@@ -630,21 +633,45 @@ local function addSectionBanner(parentPage, sectionTitle, orderIdx)
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextSize = 13
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.ZIndex = 5
-	lbl.Parent = banner
+	lbl.ZIndex = 8
+	lbl.Parent = bannerBtn
 
-	return banner
+	local members = {}
+	local expanded = true
+
+	local function setExpanded(isOpen)
+		expanded = isOpen
+		arrow.Text = expanded and "v" or ">"
+		for _, item in ipairs(members) do
+			if item and item.Parent then
+				item.Visible = expanded
+			end
+		end
+	end
+
+	trackConn(bannerBtn.Activated:Connect(function()
+		setExpanded(not expanded)
+	end))
+
+	return {
+		register = function(guiObj)
+			table.insert(members, guiObj)
+			return guiObj
+		end,
+		setExpanded = setExpanded,
+	}
 end
 
-local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState, onToggle)
+local function addToggleCard(parentPage, section, title, subtitle, orderIdx, initialState, onToggle)
 	local card = Instance.new("Frame")
 	card.LayoutOrder = orderIdx
 	card.Size = UDim2.new(1, 0, 0, 56)
 	card.BackgroundColor3 = THEME.CardBg
 	card.BorderSizePixel = 0
-	card.ZIndex = 4
+	card.ZIndex = 7
 	card.Parent = parentPage
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+	if section then section.register(card) end
 
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = THEME.CardBorder
@@ -660,7 +687,7 @@ local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState
 	titleLbl.Font = Enum.Font.GothamBold
 	titleLbl.TextSize = 13
 	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.ZIndex = 5
+	titleLbl.ZIndex = 8
 	titleLbl.Parent = card
 
 	local descLbl = Instance.new("TextLabel")
@@ -673,7 +700,7 @@ local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState
 	descLbl.TextSize = 11
 	descLbl.TextXAlignment = Enum.TextXAlignment.Left
 	descLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	descLbl.ZIndex = 5
+	descLbl.ZIndex = 8
 	descLbl.Parent = card
 
 	local track = Instance.new("TextButton")
@@ -683,7 +710,7 @@ local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState
 	track.BorderSizePixel = 0
 	track.Text = ""
 	track.AutoButtonColor = false
-	track.ZIndex = 5
+	track.ZIndex = 8
 	track.Parent = card
 	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
 
@@ -697,7 +724,7 @@ local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState
 	knob.Position = initialState and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
 	knob.BackgroundColor3 = initialState and THEME.SwitchKnobOn or THEME.SwitchKnobOff
 	knob.BorderSizePixel = 0
-	knob.ZIndex = 6
+	knob.ZIndex = 9
 	knob.Parent = track
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
@@ -728,15 +755,16 @@ local function addToggleCard(parentPage, title, subtitle, orderIdx, initialState
 	return { card = card, setVisual = setVisual }
 end
 
-local function addActionButtonCard(parentPage, title, subtitle, buttonText, orderIdx, onClick)
+local function addActionButtonCard(parentPage, section, title, subtitle, buttonText, orderIdx, onClick)
 	local card = Instance.new("Frame")
 	card.LayoutOrder = orderIdx
 	card.Size = UDim2.new(1, 0, 0, 56)
 	card.BackgroundColor3 = THEME.CardBg
 	card.BorderSizePixel = 0
-	card.ZIndex = 4
+	card.ZIndex = 7
 	card.Parent = parentPage
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+	if section then section.register(card) end
 
 	local stroke = Instance.new("UIStroke")
 	stroke.Color = THEME.CardBorder
@@ -752,7 +780,7 @@ local function addActionButtonCard(parentPage, title, subtitle, buttonText, orde
 	titleLbl.Font = Enum.Font.GothamBold
 	titleLbl.TextSize = 13
 	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	titleLbl.ZIndex = 5
+	titleLbl.ZIndex = 8
 	titleLbl.Parent = card
 
 	local descLbl = Instance.new("TextLabel")
@@ -764,7 +792,7 @@ local function addActionButtonCard(parentPage, title, subtitle, buttonText, orde
 	descLbl.Font = Enum.Font.Gotham
 	descLbl.TextSize = 11
 	descLbl.TextXAlignment = Enum.TextXAlignment.Left
-	descLbl.ZIndex = 5
+	descLbl.ZIndex = 8
 	descLbl.Parent = card
 
 	local actionBtn = Instance.new("TextButton")
@@ -776,7 +804,7 @@ local function addActionButtonCard(parentPage, title, subtitle, buttonText, orde
 	actionBtn.TextColor3 = THEME.TextPrimary
 	actionBtn.Font = Enum.Font.GothamBold
 	actionBtn.TextSize = 11
-	actionBtn.ZIndex = 5
+	actionBtn.ZIndex = 8
 	actionBtn.Parent = card
 	Instance.new("UICorner", actionBtn).CornerRadius = UDim.new(0, 6)
 
@@ -787,22 +815,23 @@ local function addActionButtonCard(parentPage, title, subtitle, buttonText, orde
 end
 
 -- Create Tabs
-local mainPage = createTab("Main", "◈", 1)
-local cratesPage = createTab("Crates", "❖", 2)
-local upgradesPage = createTab("Upgrades", "▲", 3)
-local controlPage = createTab("Control", "⚙", 4)
+local mainPage = createTab("Main", "01", 1)
+local cratesPage = createTab("Crates", "02", 2)
+local upgradesPage = createTab("Upgrades", "03", 3)
+local controlPage = createTab("Control", "04", 4)
 
 -- MAIN TAB
-addSectionBanner(mainPage, "Auto Farm", 1)
+local autoFarmSection = createCollapsibleSection(mainPage, "Auto Farm", 1)
 
 local statusCard = Instance.new("Frame")
 statusCard.LayoutOrder = 2
 statusCard.Size = UDim2.new(1, 0, 0, 108)
 statusCard.BackgroundColor3 = THEME.CardBg
 statusCard.BorderSizePixel = 0
-statusCard.ZIndex = 4
+statusCard.ZIndex = 7
 statusCard.Parent = mainPage
 Instance.new("UICorner", statusCard).CornerRadius = UDim.new(0, 8)
+autoFarmSection.register(statusCard)
 
 local statusStroke = Instance.new("UIStroke")
 statusStroke.Color = THEME.CardBorder
@@ -818,21 +847,21 @@ statusHeader.TextColor3 = THEME.TextPrimary
 statusHeader.Font = Enum.Font.GothamBold
 statusHeader.TextSize = 13
 statusHeader.TextXAlignment = Enum.TextXAlignment.Left
-statusHeader.ZIndex = 5
+statusHeader.ZIndex = 8
 statusHeader.Parent = statusCard
 
 local statusDetailsLabel = Instance.new("TextLabel")
 statusDetailsLabel.Size = UDim2.new(1, -24, 0, 72)
 statusDetailsLabel.Position = UDim2.fromOffset(14, 31)
 statusDetailsLabel.BackgroundTransparency = 1
-statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nActive Shovel: None"
+statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nLatest Shovel: Default"
 statusDetailsLabel.TextColor3 = THEME.TextSecondary
 statusDetailsLabel.Font = Enum.Font.Gotham
 statusDetailsLabel.TextSize = 12
 statusDetailsLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusDetailsLabel.TextYAlignment = Enum.TextYAlignment.Top
 statusDetailsLabel.LineHeight = 1.15
-statusDetailsLabel.ZIndex = 5
+statusDetailsLabel.ZIndex = 8
 statusDetailsLabel.Parent = statusCard
 
 local function anyToggleEnabled()
@@ -866,8 +895,8 @@ local function setStatus(value)
 	refreshStatusCard()
 end
 
-local function bindRuntimeToggle(page, title, subtitle, orderIdx, stateKey)
-	return addToggleCard(page, title, subtitle, orderIdx, runtime[stateKey], function(enabled)
+local function bindRuntimeToggle(page, section, title, subtitle, orderIdx, stateKey)
+	return addToggleCard(page, section, title, subtitle, orderIdx, runtime[stateKey], function(enabled)
 		runtime[stateKey] = enabled
 		local cdKey = stateKey .. "CooldownUntil"
 		if runtime[cdKey] ~= nil then runtime[cdKey] = 0 end
@@ -876,37 +905,37 @@ local function bindRuntimeToggle(page, title, subtitle, orderIdx, stateKey)
 	end)
 end
 
-bindRuntimeToggle(mainPage, "Auto Dig", "Automatically digs the sand block directly beneath you", 3, "autoDig")
-bindRuntimeToggle(mainPage, "Auto Sell", "Sell automatically when the backpack is full", 4, "autoSell")
-bindRuntimeToggle(mainPage, "Auto Rebirth", "Automatically rebirths once required coins are reached", 5, "autoRebirth")
+bindRuntimeToggle(mainPage, autoFarmSection, "Auto Dig", "Automatically digs the sand block directly beneath you", 3, "autoDig")
+bindRuntimeToggle(mainPage, autoFarmSection, "Auto Sell", "Sell automatically when the backpack is full", 4, "autoSell")
+bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebirths once required coins are reached", 5, "autoRebirth")
 
 -- CRATES TAB
-addSectionBanner(cratesPage, "Crate Automation", 1)
-bindRuntimeToggle(cratesPage, "Auto Buy Crate", "Automatically buys Tier6Hat crates with Rubies", 2, "autoBuyCrate")
-bindRuntimeToggle(cratesPage, "Auto Open Crate", "Automatically opens owned Tier6Hat crates", 3, "autoOpenCrate")
+local cratesSection = createCollapsibleSection(cratesPage, "Crate Automation", 1)
+bindRuntimeToggle(cratesPage, cratesSection, "Auto Buy Crate", "Automatically buys Tier6Hat crates with Rubies", 2, "autoBuyCrate")
+bindRuntimeToggle(cratesPage, cratesSection, "Auto Open Crate", "Automatically opens owned Tier6Hat crates", 3, "autoOpenCrate")
 
 -- UPGRADES TAB
-addSectionBanner(upgradesPage, "Auto Upgrades", 1)
-bindRuntimeToggle(upgradesPage, "Auto Upgrade", "Automatically purchases best affordable upgrades", 2, "autoUpgrade")
+local upgradesSection = createCollapsibleSection(upgradesPage, "Auto Upgrades", 1)
+bindRuntimeToggle(upgradesPage, upgradesSection, "Auto Upgrade", "Automatically purchases best affordable upgrades", 2, "autoUpgrade")
 
-addToggleCard(upgradesPage, "Upgrade Shovels", "Include shovels and digging tools in Auto Upgrade", 3, runtime.upgradeCategories.Shovel, function(enabled)
+addToggleCard(upgradesPage, upgradesSection, "Upgrade Shovels", "Include shovels and digging tools in Auto Upgrade", 3, runtime.upgradeCategories.Shovel, function(enabled)
 	runtime.upgradeCategories.Shovel = enabled
 	runtime.upgradeCooldownUntil = 0
 end)
 
-addToggleCard(upgradesPage, "Upgrade Backpacks", "Include storage bags and canisters in Auto Upgrade", 4, runtime.upgradeCategories.Backpack, function(enabled)
+addToggleCard(upgradesPage, upgradesSection, "Upgrade Backpacks", "Include storage bags and canisters in Auto Upgrade", 4, runtime.upgradeCategories.Backpack, function(enabled)
 	runtime.upgradeCategories.Backpack = enabled
 	runtime.upgradeCooldownUntil = 0
 end)
 
-addToggleCard(upgradesPage, "Upgrade Pets", "Include pets in Auto Upgrade", 5, runtime.upgradeCategories.Pet, function(enabled)
+addToggleCard(upgradesPage, upgradesSection, "Upgrade Pets", "Include pets in Auto Upgrade", 5, runtime.upgradeCategories.Pet, function(enabled)
 	runtime.upgradeCategories.Pet = enabled
 	runtime.upgradeCooldownUntil = 0
 end)
 
 -- CONTROL TAB
-addSectionBanner(controlPage, "Character & Safety", 1)
-addActionButtonCard(controlPage, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 2, function()
+local controlSection = createCollapsibleSection(controlPage, "Character & Safety", 1)
+addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 2, function()
 	restoreCharacterMovementState(player.Character)
 	setStatus("Character movement state restored")
 end)
@@ -939,7 +968,6 @@ trackConn(closeBtn.Activated:Connect(function()
 	screenGui:Destroy()
 end))
 
--- Bottom-right resize grip (matching screenshot)
 local resizeGrip = Instance.new("TextButton")
 resizeGrip.Size = UDim2.fromOffset(16, 16)
 resizeGrip.Position = UDim2.new(1, -16, 1, -16)
@@ -948,7 +976,7 @@ resizeGrip.Text = "//"
 resizeGrip.TextColor3 = THEME.TextSecondary
 resizeGrip.Font = Enum.Font.GothamBold
 resizeGrip.TextSize = 10
-resizeGrip.ZIndex = 8
+resizeGrip.ZIndex = 12
 resizeGrip.Parent = mainFrame
 
 do
@@ -1141,7 +1169,6 @@ local function performAutoOpenCrate()
 	return false, "Open crate failed"
 end
 
--- Non-stiff teleportation: avoids anchoring root or forcing GettingUp which freezes animations
 local function moveToCFrameSafe(cf, yLift)
 	local char, root = player.Character, getRootPart()
 	if not char or not root or not cf then return false end
