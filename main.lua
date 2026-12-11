@@ -57,6 +57,7 @@ local runtime = {
 	autoRebirth = false,
 	autoBuyCrate = false,
 	autoOpenCrate = false,
+	antiAFK = false,
 	statusText = "Idle",
 	cratesBoughtCount = 0,
 	cratesOpenedCount = 0,
@@ -91,8 +92,8 @@ local runtime = {
 
 if _G.SandHubRuntime then
 	local old = _G.SandHubRuntime
-	old.active, old.autoSell, old.autoUpgrade, old.autoDig, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate =
-		false, false, false, false, false, false, false
+	old.active, old.autoSell, old.autoUpgrade, old.autoDig, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate, old.antiAFK =
+		false, false, false, false, false, false, false, false
 	if type(old.connections) == "table" then
 		for _, conn in ipairs(old.connections) do pcall(function() conn:Disconnect() end) end
 	end
@@ -168,7 +169,7 @@ end))
 
 -- Anti-AFK
 local function performAntiAFK()
-	if not runtime.active then return end
+	if not runtime.active or not runtime.antiAFK then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new(0, 0))
@@ -184,7 +185,7 @@ end
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime do
 		task.wait(CONFIG.ANTI_AFK_INTERVAL)
-		if runtime.active and _G.SandHubRuntime == runtime then
+		if runtime.active and runtime.antiAFK and _G.SandHubRuntime == runtime then
 			performAntiAFK()
 		end
 	end
@@ -531,12 +532,11 @@ local function switchTab(tabName)
 		info.btn.BackgroundColor3 = isSelected and THEME.NavActiveBg or THEME.SidebarBg
 		info.btn.BackgroundTransparency = isSelected and 0 or 1
 		info.accent.Visible = isSelected
-		info.badge.TextColor3 = isSelected and THEME.AccentBlue or THEME.TextSecondary
 		info.label.TextColor3 = isSelected and THEME.TextPrimary or THEME.TextSecondary
 	end
 end
 
-local function createTab(tabName, badgeText, orderIdx)
+local function createTab(tabName, orderIdx)
 	local navBtn = Instance.new("TextButton")
 	navBtn.Name = "Nav_" .. tabName
 	navBtn.LayoutOrder = orderIdx
@@ -563,20 +563,9 @@ local function createTab(tabName, badgeText, orderIdx)
 	accentBar.Parent = navBtn
 	Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
 
-	local badgeLbl = Instance.new("TextLabel")
-	badgeLbl.Size = UDim2.fromOffset(22, 22)
-	badgeLbl.Position = UDim2.new(0, 10, 0.5, -11)
-	badgeLbl.BackgroundTransparency = 1
-	badgeLbl.Text = badgeText
-	badgeLbl.TextColor3 = THEME.TextSecondary
-	badgeLbl.Font = Enum.Font.GothamBold
-	badgeLbl.TextSize = 11
-	badgeLbl.ZIndex = 22
-	badgeLbl.Parent = navBtn
-
 	local txtLbl = Instance.new("TextLabel")
-	txtLbl.Size = UDim2.new(1, -38, 1, 0)
-	txtLbl.Position = UDim2.fromOffset(34, 0)
+	txtLbl.Size = UDim2.new(1, -20, 1, 0)
+	txtLbl.Position = UDim2.fromOffset(14, 0)
 	txtLbl.BackgroundTransparency = 1
 	txtLbl.Text = tabName
 	txtLbl.TextColor3 = THEME.TextSecondary
@@ -612,7 +601,7 @@ local function createTab(tabName, badgeText, orderIdx)
 	pageLayout.Parent = page
 
 	tabPages[tabName] = page
-	navButtons[tabName] = { btn = navBtn, accent = accentBar, badge = badgeLbl, label = txtLbl }
+	navButtons[tabName] = { btn = navBtn, accent = accentBar, label = txtLbl }
 
 	trackConn(navBtn.Activated:Connect(function()
 		switchTab(tabName)
@@ -841,10 +830,10 @@ local function addActionButtonCard(parentPage, section, title, subtitle, buttonT
 end
 
 -- Create Tabs
-local mainPage = createTab("Main", "01", 1)
-local cratesPage = createTab("Crates", "02", 2)
-local upgradesPage = createTab("Upgrades", "03", 3)
-local controlPage = createTab("Control", "04", 4)
+local mainPage = createTab("Main", 1)
+local upgradesPage = createTab("Upgrades", 2)
+local cratesPage = createTab("Crates", 3)
+local controlPage = createTab("Control", 4)
 
 -- MAIN TAB
 local autoFarmSection = createCollapsibleSection(mainPage, "Auto Farm", 1)
@@ -961,7 +950,11 @@ end)
 
 -- CONTROL TAB
 local controlSection = createCollapsibleSection(controlPage, "Character & Safety", 1)
-addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 2, function()
+addToggleCard(controlPage, controlSection, "Anti-AFK", "Prevents idle timeout while enabled", 2, runtime.antiAFK, function(enabled)
+	runtime.antiAFK = enabled
+	setStatus(enabled and "Anti-AFK enabled" or "Anti-AFK disabled")
+end)
+addActionButtonCard(controlPage, controlSection, "Unstick Character", "Resets Humanoid physics, Anchored & animation state", "Fix Now", 3, function()
 	restoreCharacterMovementState(player.Character)
 	setStatus("Character movement state restored")
 end)
@@ -987,8 +980,8 @@ trackConn(minBtn.Activated:Connect(function()
 end))
 
 trackConn(closeBtn.Activated:Connect(function()
-	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
-		false, false, false, false, false, false, false
+	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate, runtime.antiAFK =
+		false, false, false, false, false, false, false, false
 	cleanupConns()
 	restoreCharacterMovementState(player.Character)
 	screenGui:Destroy()
