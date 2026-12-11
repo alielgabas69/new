@@ -260,12 +260,19 @@ local function readNumericNode(node)
 end
 
 local function getGuiRoot(subPathList)
-	for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
+	local function searchRoot(rootGui)
 		local cur = rootGui
-		for _, seg in ipairs(subPathList) do cur = cur and cur:FindFirstChild(seg) end
-		if cur then return cur end
+		for _, seg in ipairs(subPathList) do
+			cur = cur and cur:FindFirstChild(seg)
+			if not cur then return nil end
+		end
+		return cur
 	end
-	return nil
+
+	-- Search each root independently. ipairs stops at the first nil entry.
+	local found = searchRoot(playerGui:FindFirstChild("Gui"))
+	if found then return found end
+	return searchRoot(StarterGui:FindFirstChild("Gui"))
 end
 
 local function activateGuiControl(node)
@@ -317,10 +324,12 @@ local function getTier6HatAmount()
 end
 
 local function getPlayerCoins()
-	for _, node in ipairs({ getGuiRoot({ "UpgradeShop", "Coins" }), getGuiRoot({ "Buttons", "Coins" }) }) do
-		local val = readNumericNode(node)
-		if val ~= nil then return val end
-	end
+	local upgradeCoins = readNumericNode(getGuiRoot({ "UpgradeShop", "Coins" }))
+	if upgradeCoins ~= nil then return upgradeCoins end
+
+	local buttonCoins = readNumericNode(getGuiRoot({ "Buttons", "Coins" }))
+	if buttonCoins ~= nil then return buttonCoins end
+
 	local leaderstats = player:FindFirstChild("leaderstats")
 	if leaderstats then
 		for _, stat in ipairs(leaderstats:GetChildren()) do
@@ -335,10 +344,14 @@ local function getPlayerCoins()
 end
 
 local function getRebirthCost()
-	for _, node in ipairs({ getGuiRoot({ "Rebirth", "Needed", "Coins" }), getGuiRoot({ "Rebirth", "Needed" }) }) do
-		local val = readNumericNode(node)
-		if val ~= nil and val > 0 then return val end
-	end
+	local exactCoinsNode = getGuiRoot({ "Rebirth", "Needed", "Coins" })
+	local exactCost = readNumericNode(exactCoinsNode)
+	if exactCost ~= nil and exactCost > 0 then return exactCost end
+
+	local neededNode = getGuiRoot({ "Rebirth", "Needed" })
+	local fallbackCost = readNumericNode(neededNode)
+	if fallbackCost ~= nil and fallbackCost > 0 then return fallbackCost end
+
 	return nil
 end
 
@@ -366,6 +379,7 @@ screenGui.Name = "SandHubUI_" .. runtime.tag
 screenGui.ResetOnSpawn = false
 screenGui.DisplayOrder = 999999
 screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = uiParent
 
 local WIN_W, WIN_H = 560, 400
@@ -465,7 +479,10 @@ sidebar.Name = "Sidebar"
 sidebar.Size = UDim2.new(0, SIDEBAR_W, 1, 0)
 sidebar.BackgroundColor3 = THEME.SidebarBg
 sidebar.BorderSizePixel = 0
-sidebar.ZIndex = 6
+sidebar.Visible = true
+sidebar.Active = true
+sidebar.ClipsDescendants = false
+sidebar.ZIndex = 20
 sidebar.Parent = bodyContainer
 
 local sideDivider = Instance.new("Frame")
@@ -479,6 +496,8 @@ sideDivider.Parent = sidebar
 local navLayout = Instance.new("UIListLayout")
 navLayout.Padding = UDim.new(0, 6)
 navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+navLayout.VerticalAlignment = Enum.VerticalAlignment.Top
 navLayout.Parent = sidebar
 
 local navPad = Instance.new("UIPadding")
@@ -493,7 +512,7 @@ contentHolder.Name = "ContentHolder"
 contentHolder.Size = UDim2.new(1, -SIDEBAR_W, 1, 0)
 contentHolder.Position = UDim2.fromOffset(SIDEBAR_W, 0)
 contentHolder.BackgroundTransparency = 1
-contentHolder.ZIndex = 5
+contentHolder.ZIndex = 10
 contentHolder.Parent = bodyContainer
 
 local tabPages = {}
@@ -523,7 +542,10 @@ local function createTab(tabName, badgeText, orderIdx)
 	navBtn.BorderSizePixel = 0
 	navBtn.Text = ""
 	navBtn.AutoButtonColor = false
-	navBtn.ZIndex = 7
+	navBtn.Visible = true
+	navBtn.Active = true
+	navBtn.Selectable = true
+	navBtn.ZIndex = 21
 	navBtn.Parent = sidebar
 	Instance.new("UICorner", navBtn).CornerRadius = UDim.new(0, 7)
 
@@ -533,7 +555,7 @@ local function createTab(tabName, badgeText, orderIdx)
 	accentBar.BackgroundColor3 = THEME.AccentBlue
 	accentBar.BorderSizePixel = 0
 	accentBar.Visible = false
-	accentBar.ZIndex = 8
+	accentBar.ZIndex = 22
 	accentBar.Parent = navBtn
 	Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
 
@@ -545,7 +567,7 @@ local function createTab(tabName, badgeText, orderIdx)
 	badgeLbl.TextColor3 = THEME.TextSecondary
 	badgeLbl.Font = Enum.Font.GothamBold
 	badgeLbl.TextSize = 11
-	badgeLbl.ZIndex = 8
+	badgeLbl.ZIndex = 22
 	badgeLbl.Parent = navBtn
 
 	local txtLbl = Instance.new("TextLabel")
@@ -557,7 +579,7 @@ local function createTab(tabName, badgeText, orderIdx)
 	txtLbl.Font = Enum.Font.GothamMedium
 	txtLbl.TextSize = 13
 	txtLbl.TextXAlignment = Enum.TextXAlignment.Left
-	txtLbl.ZIndex = 8
+	txtLbl.ZIndex = 22
 	txtLbl.Parent = navBtn
 
 	local page = Instance.new("ScrollingFrame")
@@ -1458,6 +1480,36 @@ local digRayParams = RaycastParams.new()
 digRayParams.FilterType = Enum.RaycastFilterType.Exclude
 digRayParams.IgnoreWater = true
 
+local function isValidSandDigTarget(part)
+	if not part or not part:IsA("BasePart") or not part.Parent then return false end
+
+	local sandFolder = workspace:FindFirstChild("SandBlocks")
+	if sandFolder and part:IsDescendantOf(sandFolder) then
+		return true
+	end
+
+	-- Fallback for game versions that identify sand blocks by coordinates.
+	return part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
+end
+
+local function findSandBlockDirectlyBelow(root, char)
+	local bestPart, bestVerticalDistance = nil, math.huge
+	for _, part in ipairs(getSandBlockParts()) do
+		if isValidSandDigTarget(part) and not part:IsDescendantOf(char) then
+			local dx = math.abs(part.Position.X - root.Position.X)
+			local dz = math.abs(part.Position.Z - root.Position.Z)
+			local vertical = root.Position.Y - (part.Position.Y + part.Size.Y * 0.5)
+
+			if dx <= 3.5 and dz <= 3.5 and vertical >= -1.0 and vertical <= 10.0
+				and vertical < bestVerticalDistance then
+				bestVerticalDistance = vertical
+				bestPart = part
+			end
+		end
+	end
+	return bestPart
+end
+
 local function performAutoDig()
 	local char, root = player.Character, getRootPart()
 	if not char or not root then return false, "No character" end
@@ -1485,23 +1537,13 @@ local function performAutoDig()
 
 	digRayParams.FilterDescendantsInstances = { char }
 	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
-	local target = (hit and hit.Instance and hit.Instance:IsA("BasePart")) and hit.Instance or nil
+	local target = hit and isValidSandDigTarget(hit.Instance) and hit.Instance or nil
+
+	-- If the ray hits a floor/platform/decorative part, search only known sand.
 	if not target then
-		local folder = workspace:FindFirstChild("SandBlocks")
-		if folder then
-			local bestDist = 7.5
-			for _, part in ipairs(folder:GetChildren()) do
-				if part:IsA("BasePart") then
-					local dx, dz = math.abs(part.Position.X - root.Position.X), math.abs(part.Position.Z - root.Position.Z)
-					local dy = root.Position.Y - part.Position.Y
-					if dx <= 3.5 and dz <= 3.5 and dy >= -1.0 and dy <= 10.0 and math.abs(dy) < bestDist then
-						bestDist, target = math.abs(dy), part
-					end
-				end
-			end
-		end
+		target = findSandBlockDirectlyBelow(root, char)
 	end
-	if not target then return false, "No sand directly under you" end
+	if not target then return false, "No sand block directly under you" end
 
 	return pcall(function()
 		if remoteClick:IsA("RemoteEvent") then remoteClick:FireServer(target)
@@ -1510,42 +1552,57 @@ local function performAutoDig()
 end
 
 local function equipSlotOne(itemName)
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local backpack = player:FindFirstChildOfClass("Backpack")
-	if hum and backpack then
-		if itemName and char:FindFirstChild(itemName) then return true end
-		local tool = itemName and backpack:FindFirstChild(itemName)
-		if not tool and itemName then
-			local tl = string.lower(itemName)
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") and string.lower(c.Name) == tl then tool = c; break end
+	if type(itemName) ~= "string" or itemName == "" then return false end
+
+	local deadline = os.clock() + 2.5
+	while runtime.active and os.clock() < deadline do
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = player:FindFirstChildOfClass("Backpack")
+
+		if char then
+			for _, equipped in ipairs(char:GetChildren()) do
+				if equipped:IsA("Tool")
+					and string.lower(equipped.Name) == string.lower(itemName)
+					and equipped:FindFirstChild("RemoteClick", true) then
+					return true
+				end
 			end
 		end
-		if not tool then
-			for _, c in ipairs(backpack:GetChildren()) do
-				if c:IsA("Tool") then tool = c; break end
+
+		local candidate
+		if backpack then
+			for _, item in ipairs(backpack:GetChildren()) do
+				if item:IsA("Tool")
+					and string.lower(item.Name) == string.lower(itemName)
+					and item:FindFirstChild("RemoteClick", true) then
+					candidate = item
+					break
+				end
 			end
 		end
-		if tool then
-			local curChar = player.Character
-			if curChar and curChar:FindFirstChild(tool.Name) then return true end
-			pcall(function() hum:EquipTool(tool) end)
-			curChar = player.Character
-			if curChar and curChar:FindFirstChild(tool.Name) then return true end
+
+		if candidate and hum and candidate.Parent == backpack then
+			pcall(function()
+				hum:EquipTool(candidate)
+			end)
+		end
+
+		task.wait(0.1)
+	end
+
+	local finalChar = player.Character
+	if finalChar then
+		for _, equipped in ipairs(finalChar:GetChildren()) do
+			if equipped:IsA("Tool")
+				and string.lower(equipped.Name) == string.lower(itemName)
+				and equipped:FindFirstChild("RemoteClick", true) then
+				return true
+			end
 		end
 	end
-	pcall(function()
-		local vim = game:GetService("VirtualInputManager")
-		if vim and typeof(vim.SendKeyEvent) == "function" then
-			vim:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-			vim:SendKeyEvent(false, Enum.KeyCode.One, false, game)
-		end
-	end)
-	local liveChar = player.Character
-	return (itemName and liveChar and liveChar:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
+	return false
 end
-
 reEquipDigToolAfterRebirth = function(maxWait)
 	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
 	local lastAttemptAt = 0
@@ -1781,22 +1838,11 @@ local function ensureLatestBoughtEquippedOnce(category)
 	local latest = runtime.latestBoughtItem[category]
 	if not latest or type(latest.name) ~= "string" then return false end
 	if category == "Shovel" then
-		local char = player.Character
-		if char and char:FindFirstChild(latest.name) then
+		if equipSlotOne(latest.name) then
 			runtime.equippedLatestForCategory.Shovel = true
 			return true
 		end
-		if runtime.equippedLatestForCategory.Shovel then return true end
-		if char and char:FindFirstChildOfClass("Tool") then
-			runtime.equippedLatestForCategory.Shovel = true
-			return true
-		end
-		equipSlotOne(latest.name)
-		local freshChar = player.Character
-		if freshChar and freshChar:FindFirstChild(latest.name) then
-			runtime.equippedLatestForCategory.Shovel = true
-			return true
-		end
+		runtime.equippedLatestForCategory.Shovel = false
 		return false
 	end
 	runtime.equippedLatestForCategory[category] = true
