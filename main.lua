@@ -70,7 +70,8 @@ local runtime = {
 	crateInsufficientNotified = false,
 	capturedOpenArgs = nil,
 	backpackFullSignal = false,
-	busy = false,
+	busy = false,	
+	lockOwner = nil,
 	sellCooldownUntil = 0,
 	upgradeCooldownUntil = 0,
 	digCooldownUntil = 0,
@@ -981,7 +982,7 @@ local autoFarmSection = createCollapsibleSection(mainPage, "Auto Farm", 1)
 
 local statusCard = Instance.new("Frame")
 statusCard.LayoutOrder = 2
-statusCard.Size = UDim2.new(1, 0, 0, 108)
+statusCard.Size = UDim2.new(1, 0, 0, 124)
 statusCard.BackgroundColor3 = THEME.CardBg
 statusCard.BorderSizePixel = 0
 statusCard.ZIndex = 7
@@ -1007,7 +1008,7 @@ statusHeader.ZIndex = 8
 statusHeader.Parent = statusCard
 
 local statusDetailsLabel = Instance.new("TextLabel")
-statusDetailsLabel.Size = UDim2.new(1, -24, 0, 72)
+statusDetailsLabel.Size = UDim2.new(1, -24, 0, 88)
 statusDetailsLabel.Position = UDim2.fromOffset(14, 31)
 statusDetailsLabel.BackgroundTransparency = 1
 statusDetailsLabel.Text = "State: Ready\nCrates bought: 0  |  Opened: 0\nCoins: --  |  Rubies: --\nCurrent Shovel: Not equipped"
@@ -1016,6 +1017,8 @@ statusDetailsLabel.Font = Enum.Font.Gotham
 statusDetailsLabel.TextSize = 12
 statusDetailsLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusDetailsLabel.TextYAlignment = Enum.TextYAlignment.Top
+statusDetailsLabel.TextWrapped = true
+statusDetailsLabel.TextTruncate = Enum.TextTruncate.AtEnd
 statusDetailsLabel.LineHeight = 1.15
 statusDetailsLabel.ZIndex = 8
 statusDetailsLabel.Parent = statusCard
@@ -1195,8 +1198,8 @@ trackConn(minBtn.Activated:Connect(function()
 end))
 
 trackConn(closeBtn.Activated:Connect(function()
-	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate, runtime.antiAFK =
-		false, false, false, false, false, false, false, false
+	runtime.active, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoDigChests, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate, runtime.antiAFK =
+		false, false, false, false, false, false, false, false, false
 	cleanupConns()
 	restoreCharacterMovementState(player.Character)
 	screenGui:Destroy()
@@ -1620,8 +1623,9 @@ local function findAboveNearestSandBlock(currentPos)
 	if not folder then return nil end
 
 	local nearest, bestHorizontal, bestVertical = nil, math.huge, math.huge
-	for _, part in ipairs(folder:GetChildren()) do
-		if part:IsA("BasePart")
+	for _, part in ipairs(getSandBlockParts()) do
+		if part and part.Parent and part:IsDescendantOf(folder)
+			and part:IsA("BasePart")
 			and part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
 			local dx = part.Position.X - currentPos.X
 			local dz = part.Position.Z - currentPos.Z
@@ -1954,26 +1958,33 @@ local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
-		if runtime.autoUpgrade or runtime.autoRebirth then
-			local latestShovel = runtime.latestBoughtItem.Shovel
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
-				return
+		-- Only consider the exact shovel just purchased. Never auto-equip arbitrary
+		-- tools (temporary items, explosives, or tools granted during another action).
+		if not (runtime.autoUpgrade or runtime.autoRebirth) then return end
+		local latestShovel = runtime.latestBoughtItem and runtime.latestBoughtItem.Shovel
+		if not latestShovel or string.lower(child.Name) ~= string.lower(latestShovel.name or "") then return end
+		if not child:FindFirstChild("RemoteClick", true) then return end
+		task.defer(function()
+			if not runtime.active or not child.Parent or child.Parent ~= backpack then return end
+			if runtime.busy or runtime.chestWorkerActive or runtime.phase ~= "idle" then return end
+			local currentChar = player.Character
+			if not currentChar then return end
+			-- Do not replace a currently equipped digging tool; targeted/manual equip
+			-- routines and the user's active shovel always take precedence.
+			for _, equipped in ipairs(currentChar:GetChildren()) do
+				if equipped:IsA("Tool") and equipped:FindFirstChild("RemoteClick", true) then return end
 			end
-			local char = player.Character
-			if not (char and char:FindFirstChild(child.Name)) then
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				if hum then pcall(function() hum:EquipTool(child) end) end
+			local hum = currentChar:FindFirstChildOfClass("Humanoid")
+			if not hum or not child.Parent then return end
+			pcall(function() hum:EquipTool(child) end)
+			task.wait(0.1)
+			local equippedNow = player.Character == currentChar and child.Parent == currentChar
+				and child:FindFirstChild("RemoteClick", true) ~= nil
+			if equippedNow then
+				runtime.equippedLatestForCategory.Shovel = true
+				runtime.digCooldownUntil = 0
 			end
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) then
-				task.defer(function()
-					local currentChar = player.Character
-					local equippedNow = currentChar and currentChar:FindFirstChild(child.Name) == child
-						and child:IsA("Tool") and child:FindFirstChild("RemoteClick", true) ~= nil
-					runtime.equippedLatestForCategory.Shovel = equippedNow and true or false
-				end)
-			end
-			runtime.digCooldownUntil = 0
-		end
+		end)
 	end))
 end
 
@@ -2298,19 +2309,39 @@ local function tryRebirth(coins)
 	return true, "Rebirthed (items reset)"
 end
 
-local function runLockedPhase(phaseName, actionFn, onDone)
+local function acquireRuntimeLock(phaseName)
+	if runtime.busy then return nil end
+	local owner = {}
 	runtime.busy = true
+	runtime.lockOwner = owner
 	runtime.phase = phaseName
+	return owner
+end
+
+local function releaseRuntimeLock(owner)
+	-- Only the task that acquired the lock may release it. A finishing loop must
+	-- never clear another loop's busy state or phase.
+	if owner and runtime.lockOwner == owner then
+		runtime.lockOwner = nil
+		runtime.busy = false
+		runtime.phase = "idle"
+		return true
+	end
+	return false
+end
+
+local function runLockedPhase(phaseName, actionFn, onDone)
+	local owner = acquireRuntimeLock(phaseName)
+	if not owner then return false end
 	local okCall, actionOk, msg = pcall(actionFn)
 	if okCall then
 		if msg ~= nil and msg ~= "" then setStatus(msg) end
-		if onDone then onDone(actionOk) end
+		if onDone then pcall(onDone, actionOk) end
 	else
 		setStatus("Error (" .. phaseName .. "): " .. tostring(actionOk))
-		if onDone then onDone(false) end
+		if onDone then pcall(onDone, false) end
 	end
-	runtime.phase = "idle"
-	runtime.busy = false
+	releaseRuntimeLock(owner)
 	return okCall and actionOk
 end
 
@@ -2340,7 +2371,7 @@ local CHEST_NO_PROGRESS_TIMEOUT = 8
 local function isLiveChestPart(part)
 	if not part or not part:IsA("BasePart") or not part.Parent then return false end
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
-	if not sandFolder or part.Parent ~= sandFolder then return false end
+	if not sandFolder or not part:IsDescendantOf(sandFolder) then return false end
 	local chestMarker = part:FindFirstChild("Chest")
 	local health = part:FindFirstChild("Health")
 	if not chestMarker or not health or not health:IsA("ValueBase") then return false end
@@ -2348,41 +2379,76 @@ local function isLiveChestPart(part)
 	return hp ~= nil and hp > 0
 end
 
-local function getChestTypeName(part)
-	-- In live SandBlocks, the child named "Chest" is a SpecialMesh, not a
-	-- ValueBase. Never read .Value from it. Match its mesh signature against
-	-- the corresponding chest template instead.
-	local liveMesh = part and part:FindFirstChild("Chest")
-	if not liveMesh then return nil end
-	local liveMeshId, liveTextureId
-	if liveMesh:IsA("SpecialMesh") then
-		liveMeshId, liveTextureId = liveMesh.MeshId, liveMesh.TextureId
-	elseif liveMesh:IsA("MeshPart") then
-		liveMeshId, liveTextureId = liveMesh.MeshId, liveMesh.TextureID
+local function getChestMeshSignature(meshObject)
+	if not meshObject then return nil end
+	local meshId, textureId
+	if meshObject:IsA("SpecialMesh") then
+		meshId, textureId = meshObject.MeshId, meshObject.TextureId
+	elseif meshObject:IsA("MeshPart") then
+		meshId, textureId = meshObject.MeshId, meshObject.TextureID
 	else
 		return nil
 	end
-	if not chestTemplatesFolder then return nil end
+	if not meshId or meshId == "" then return nil end
+	local parentPart = meshObject:IsA("BasePart") and meshObject or meshObject.Parent
+	local color = parentPart and parentPart:IsA("BasePart") and parentPart.Color or nil
+	local vertexColor = meshObject:IsA("SpecialMesh") and meshObject.VertexColor or nil
+	return { meshId = meshId, textureId = textureId or "", color = color, vertexColor = vertexColor }
+end
+
+local function colorsClose(a, b)
+	if not a or not b then return false end
+	-- Color3 uses R/G/B; SpecialMesh.VertexColor is a Vector3 (X/Y/Z).
+	local ar, ag, ab
+	local br, bg, bb
+	if typeof(a) == "Color3" then ar, ag, ab = a.R, a.G, a.B else ar, ag, ab = a.X, a.Y, a.Z end
+	if typeof(b) == "Color3" then br, bg, bb = b.R, b.G, b.B else br, bg, bb = b.X, b.Y, b.Z end
+	if ar == nil or ag == nil or ab == nil or br == nil or bg == nil or bb == nil then return false end
+	return math.abs(ar - br) < 0.025
+		and math.abs(ag - bg) < 0.025
+		and math.abs(ab - bb) < 0.025
+end
+
+local function getChestTypeName(part)
+	-- Match the live chest mesh against every template. Empty/unreplicated texture
+	-- IDs are not wildcards; if mesh/color data cannot uniquely identify a tier,
+	-- wait for replication rather than selecting the wrong chest type.
+	local liveMesh = part and part:FindFirstChild("Chest")
+	local liveSig = getChestMeshSignature(liveMesh)
+	if not liveSig or not chestTemplatesFolder then return nil end
+	local bestName, bestScore, tied = nil, -1, false
 	for _, template in ipairs(chestTemplatesFolder:GetChildren()) do
-		local typeName = template.Name
-		if template then
-			for _, descendant in ipairs(template:GetDescendants()) do
-				if descendant.Name == "Chest" then
-					local templateMeshId, templateTextureId
-					if descendant:IsA("SpecialMesh") then
-						templateMeshId, templateTextureId = descendant.MeshId, descendant.TextureId
-					elseif descendant:IsA("MeshPart") then
-						templateMeshId, templateTextureId = descendant.MeshId, descendant.TextureID
+		for _, descendant in ipairs(template:GetDescendants()) do
+			if descendant.Name == "Chest" then
+				local sig = getChestMeshSignature(descendant)
+				if sig and sig.meshId == liveSig.meshId then
+					local score, compatible = 1, true
+					if liveSig.textureId ~= "" and sig.textureId ~= "" then
+						if liveSig.textureId ~= sig.textureId then compatible = false else score += 8 end
+					elseif liveSig.textureId == "" then
+						-- Do not accept a texture-ambiguous match while the live texture
+						-- is empty; color must provide a reliable discriminator.
+						if not liveSig.vertexColor or not sig.vertexColor
+							or not colorsClose(liveSig.vertexColor, sig.vertexColor) then
+							compatible = false
+						else
+							score += 4
+						end
+					elseif sig.textureId == "" then
+						compatible = false
 					end
-					if templateMeshId and templateMeshId ~= "" and liveMeshId == templateMeshId
-						and (liveTextureId == templateTextureId or liveTextureId == "" or templateTextureId == "") then
-						return typeName
+					if compatible then
+						if liveSig.color and sig.color and colorsClose(liveSig.color, sig.color) then score += 2 end
+						if liveSig.vertexColor and sig.vertexColor and colorsClose(liveSig.vertexColor, sig.vertexColor) then score += 1 end
+						if score > bestScore then bestName, bestScore, tied = template.Name, score, false
+						elseif score == bestScore and bestName ~= template.Name then tied = true end
 					end
 				end
 			end
 		end
 	end
-	return nil
+	if tied then return nil end
+	return bestName
 end
 
 local function isChestTypeSelected(part)
@@ -2396,9 +2462,9 @@ local function findNextChestInCurrentArea(root, excluded)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
 	local nearest, nearestDistance = nil, math.huge
-	for _, child in ipairs(sandFolder:GetChildren()) do
+	for _, child in ipairs(sandFolder:GetDescendants()) do
 		local wasFailed = type(excluded) == "table" and excluded[child] == true
-		if not wasFailed and isLiveChestPart(child) and isChestTypeSelected(child) then
+		if not wasFailed and child:IsA("BasePart") and isLiveChestPart(child) and isChestTypeSelected(child) then
 			local distance = (child.Position - root.Position).Magnitude
 			if distance < nearestDistance then
 				nearest, nearestDistance = child, distance
@@ -2465,12 +2531,10 @@ end
 task.spawn(function()
 	local failedTargets = {}
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDigChests and not runtime.busy then
-			-- Take the shared action lock while scanning/claiming a chest so the
-			-- normal dig loop cannot fire at the same time as a chest target.
-			runtime.busy = true
+		local chestLockOwner = runtime.autoDigChests and acquireRuntimeLock("chest_scan") or nil
+		if chestLockOwner then
+			-- Chest work and secondary automation share the same owner-checked lock.
 			runtime.chestWorkerActive = true
-			runtime.phase = "chest_scan"
 			local chestPart = nil
 			local okScan, scanErr = pcall(function()
 				local root = getRootPart()
@@ -2538,9 +2602,8 @@ task.spawn(function()
 				end
 			end
 
-			runtime.phase = "idle"
 			runtime.chestWorkerActive = false
-			runtime.busy = false
+			releaseRuntimeLock(chestLockOwner)
 			-- Give normal Auto Dig time to work when no chest is available;
 			-- continue polling so newly spawned chests are picked up automatically.
 			task.wait(chestPart and runtime.autoDigChests and 0.12 or 0.65)
@@ -2644,8 +2707,12 @@ task.spawn(function()
 		end)
 
 		if not okTick then
-			runtime.busy, runtime.phase = false, "idle"
-			restoreCharacterMovementState(player.Character)
+			-- Only recover shared state when no task owns the lock; never clear a
+			-- chest/secondary action's busy flag or alter its character movement.
+			if runtime.lockOwner == nil then
+				runtime.busy, runtime.phase = false, "idle"
+				restoreCharacterMovementState(player.Character)
+			end
 			setStatus("Error: " .. tostring(tickErr))
 		end
 		task.wait(0.1)
