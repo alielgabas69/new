@@ -45,7 +45,8 @@ local runtime = {
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
-	ownedCache = {}, skippedCache = {}, highestBoughtPrice = {},
+	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
+	sandPartCache = nil, sandPartCacheAt = 0,
 	latestBoughtItem = { Shovel = nil, Backpack = nil, Pet = nil },
 	equippedLatestForCategory = { Shovel = false, Backpack = false, Pet = false },
 	connections = {},
@@ -82,6 +83,7 @@ end
 
 local function resetUpgradeProgress()
 	clearDict(runtime.ownedCache)
+	clearDict(runtime.ownershipQueryCache)
 	clearDict(runtime.skippedCache)
 	clearDict(runtime.highestBoughtPrice)
 	for k in pairs(runtime.latestBoughtItem) do runtime.latestBoughtItem[k] = nil end
@@ -758,8 +760,20 @@ local function readCurrentTimerSeconds()
 	return best
 end
 
-local function findAboveNearestSandBlock(currentPos)
-	if not currentPos then return nil end
+local function getSandBlockParts()
+	-- Rebuild at most every 2 seconds; discard removed parts while using the cache.
+	local now = os.clock()
+	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
+		local valid = {}
+		for _, part in ipairs(runtime.sandPartCache) do
+			if part and part.Parent and part:IsA("BasePart") then
+				table.insert(valid, part)
+			end
+		end
+		runtime.sandPartCache = valid
+		return valid
+	end
+
 	local parts = {}
 	local folder = workspace:FindFirstChild("SandBlocks")
 	if folder then
@@ -774,10 +788,20 @@ local function findAboveNearestSandBlock(currentPos)
 			end
 		end
 	end
+	runtime.sandPartCache = parts
+	runtime.sandPartCacheAt = now
+	return parts
+end
+
+local function findAboveNearestSandBlock(currentPos)
+	if not currentPos then return nil end
+	local parts = getSandBlockParts()
 	local nearest, bestDist = nil, math.huge
 	for _, p in ipairs(parts) do
-		local dist = (p.Position - currentPos).Magnitude
-		if dist < bestDist then bestDist, nearest = dist, p end
+		if p and p.Parent then
+			local dist = (p.Position - currentPos).Magnitude
+			if dist < bestDist then bestDist, nearest = dist, p end
+		end
 	end
 	if not nearest then return nil end
 	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
@@ -814,7 +838,7 @@ local function runBackgroundTimerReturn()
 		local searchEnd = os.clock() + 10.0
 		while runtime.active and os.clock() < searchEnd do
 			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(r and r.Position)
+			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
 			if aboveSandCf then break end
 			task.wait(0.25)
 		end
@@ -850,7 +874,7 @@ local function performAutoSell()
 		end)
 	end
 	fireSell()
-	task.wait(0.08)
+	task.wait(0.15)
 	local coinsAfter = getPlayerCoins()
 	if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackFull() then
 		runtime.backpackFullSignal = false
@@ -866,7 +890,7 @@ local function performAutoSell()
 	local sellEnd = os.clock() + 1.5
 	while runtime.active and runtime.autoSell and os.clock() < sellEnd do
 		fireSell()
-		task.wait(0.08)
+		task.wait(0.2)
 		local cNow = getPlayerCoins()
 		if not isBackpackFull() or (coinsBefore ~= nil and cNow ~= nil and cNow > coinsBefore) then break end
 	end
@@ -1158,8 +1182,19 @@ end
 
 local function queryRemoteOwnership(itemName)
 	if not checkIfOwnedRemote or not checkIfOwnedRemote:IsA("RemoteFunction") then return nil end
+	local key = string.lower(itemName)
+	local now = os.clock()
+	local cached = runtime.ownershipQueryCache[key]
+	if cached and now - cached.time < 8.0 then
+		return cached.value
+	end
+
 	local ok, res = pcall(function() return checkIfOwnedRemote:InvokeServer(itemName) end)
-	return (ok and type(res) == "boolean") and res or nil
+	if ok and type(res) == "boolean" then
+		runtime.ownershipQueryCache[key] = { value = res, time = now }
+		return res
+	end
+	return nil
 end
 
 local function ensureLatestBoughtEquippedOnce(category)
@@ -1256,6 +1291,8 @@ local function tryUpgradeSmart()
 	if ok then
 		task.wait(0.25)
 		local coinsAfter = getPlayerCoins()
+		-- A previous "not owned" answer must not hide the result of this purchase.
+		runtime.ownershipQueryCache[string.lower(chosen.name)] = nil
 		if queryRemoteOwnership(chosen.name) == true or (coinsAfter ~= nil and coinsAfter < coins) or (chosen.category == "Shovel" and hasToolInInventory(chosen.name)) then
 			runtime.ownedCache[string.lower(chosen.name)] = true
 			markPurchasedItem(chosen, true)
@@ -1325,7 +1362,7 @@ task.spawn(function()
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 						setStatus("Digging under you")
 					end
-					runtime.digCooldownUntil = now + 0.16
+					runtime.digCooldownUntil = now + 0.25
 				else
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
 						setStatus("Dig: " .. tostring(digErr))
