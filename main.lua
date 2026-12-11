@@ -486,12 +486,16 @@ sidebar.ZIndex = 20
 sidebar.Parent = bodyContainer
 
 local sideDivider = Instance.new("Frame")
+sideDivider.Name = "SidebarDivider"
 sideDivider.Size = UDim2.new(0, 1, 1, 0)
-sideDivider.Position = UDim2.new(1, -1, 0, 0)
+sideDivider.Position = UDim2.fromOffset(SIDEBAR_W - 1, 0)
 sideDivider.BackgroundColor3 = THEME.CardBorder
 sideDivider.BorderSizePixel = 0
-sideDivider.ZIndex = 8
-sideDivider.Parent = sidebar
+sideDivider.ZIndex = 22
+-- Keep the divider outside the sidebar's UIListLayout.
+-- If it is parented to sidebar, its full-height size consumes the first
+-- layout slot and pushes Main/Crates/Upgrades/Control below the visible area.
+sideDivider.Parent = bodyContainer
 
 local navLayout = Instance.new("UIListLayout")
 navLayout.Padding = UDim.new(0, 6)
