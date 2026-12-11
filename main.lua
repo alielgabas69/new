@@ -118,6 +118,11 @@ local runtime = {
 		Backpack = nil,
 		Pet = nil,
 	},
+	equippedLatestForCategory = {
+		Shovel = false,
+		Backpack = false,
+		Pet = false,
+	},
 	connections = {},
 }
 
@@ -130,6 +135,9 @@ local function resetUpgradeProgress()
 	runtime.latestBoughtItem.Shovel = nil
 	runtime.latestBoughtItem.Backpack = nil
 	runtime.latestBoughtItem.Pet = nil
+	runtime.equippedLatestForCategory.Shovel = false
+	runtime.equippedLatestForCategory.Backpack = false
+	runtime.equippedLatestForCategory.Pet = false
 end
 
 local function trackConnection(conn)
@@ -290,7 +298,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.17"
+titleBar.Text = "SAND AUTO HUB v6.18"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -828,7 +836,7 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
--- Always-on background walk to nearest sand block when timer hits 0:00 (after waiting 20s)
+-- Walk directly to nearest block in workspace.SandBlocks from current location
 local function walkToSandBlock(aboveSandCf)
 	local char = player.Character
 	local root = getRootPart()
@@ -843,11 +851,11 @@ local function walkToSandBlock(aboveSandCf)
 
 	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	if horizDist <= 4.5 then
+	if horizDist <= 4.0 then
 		return true
 	end
 
-	setStatus("Walking to nearest sand...")
+	setStatus("Walking to nearest SandBlock...")
 
 	local path = PathfindingService:CreatePath({
 		AgentRadius = 1.8,
@@ -872,7 +880,7 @@ local function walkToSandBlock(aboveSandCf)
 			end
 
 			curHum:MoveTo(wp.Position)
-			local wpDeadline = os.clock() + 3.0
+			local wpDeadline = os.clock() + 2.5
 			while runtime.active and os.clock() < wpDeadline do
 				local rNow = getRootPart()
 				if not rNow then break end
@@ -880,7 +888,7 @@ local function walkToSandBlock(aboveSandCf)
 				if dWp <= 3.5 then
 					break
 				end
-				task.wait(0.1)
+				task.wait(0.08)
 			end
 		end
 	end
@@ -892,16 +900,16 @@ local function walkToSandBlock(aboveSandCf)
 		if not curRoot or not curHum then break end
 
 		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if remaining <= 4.5 then
+		if remaining <= 4.0 then
 			return true
 		end
 
 		curHum:MoveTo(standGoal)
-		task.wait(0.15)
+		task.wait(0.12)
 	end
 
 	local finalRoot = getRootPart()
-	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.5 then
+	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.0 then
 		return true
 	end
 
@@ -945,7 +953,7 @@ local function findNearestSellHut(originPos)
 	return bestCf
 end
 
--- Timer watcher: detects 0:00, waits ~20 seconds, then walks to nearest sand block
+-- Timer watcher: detects 0:00, waits ~20 seconds, then walks to nearest block in workspace.SandBlocks
 local function parseTimerSeconds(txt)
 	if type(txt) ~= "string" then return nil end
 	local cleaned = string.lower(txt):gsub("[%s]", "")
@@ -1025,33 +1033,31 @@ local function updateSavedDigPosition()
 	runtime.savedDigPosition = root.Position
 end
 
-local function isSandCandidatePart(part)
-	if not part or not part:IsA("BasePart") then return false end
-	local lowerName = string.lower(part.Name)
-	return string.find(lowerName, "sand", 1, true) ~= nil
-		or string.find(lowerName, "dig", 1, true) ~= nil
-		or string.find(lowerName, "dune", 1, true) ~= nil
-		or part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
-end
-
-local function collectAllSandParts()
+local function collectSandBlockParts()
 	local sandParts = {}
+	local sandBlocksFolder = workspace:FindFirstChild("SandBlocks")
+	if sandBlocksFolder then
+		for _, desc in ipairs(sandBlocksFolder:GetDescendants()) do
+			if desc:IsA("BasePart") then
+				table.insert(sandParts, desc)
+			end
+		end
+		if #sandParts > 0 then
+			return sandParts
+		end
+	end
+
 	for _, desc in ipairs(workspace:GetDescendants()) do
-		if isSandCandidatePart(desc) then
+		if desc:IsA("BasePart") and desc.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
 			table.insert(sandParts, desc)
 		end
 	end
 	return sandParts
 end
 
-local function findAboveNearestSandBlock(originPos, currentPos)
-	local sandParts = collectAllSandParts()
-	if #sandParts == 0 then
-		return nil
-	end
-
-	local anchor = currentPos or originPos
-	if not anchor then
+local function findAboveNearestSandBlock(currentPos)
+	local sandParts = collectSandBlockParts()
+	if #sandParts == 0 or not currentPos then
 		return nil
 	end
 
@@ -1059,25 +1065,10 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 	local bestDist = math.huge
 
 	for _, part in ipairs(sandParts) do
-		local ref = originPos or anchor
-		local horiz = Vector2.new(part.Position.X - ref.X, part.Position.Z - ref.Z).Magnitude
-		local vert = math.abs(part.Position.Y - ref.Y)
-		if horiz <= 90 and vert <= 45 then
-			local dist = (part.Position - anchor).Magnitude
-			if dist < bestDist then
-				bestDist = dist
-				nearestPart = part
-			end
-		end
-	end
-
-	if not nearestPart then
-		for _, part in ipairs(sandParts) do
-			local dist = (part.Position - anchor).Magnitude
-			if dist < bestDist then
-				bestDist = dist
-				nearestPart = part
-			end
+		local dist = (part.Position - currentPos).Magnitude
+		if dist < bestDist then
+			bestDist = dist
+			nearestPart = part
 		end
 	end
 
@@ -1085,22 +1076,8 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 		return nil
 	end
 
-	local topPart = nearestPart
-	local highestTopY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
-
-	for _, part in ipairs(sandParts) do
-		if math.abs(part.Position.X - nearestPart.Position.X) <= 3.5
-			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 3.5
-			and math.abs(part.Position.Y - nearestPart.Position.Y) <= 25 then
-			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
-			if partTopY > highestTopY then
-				highestTopY = partTopY
-				topPart = part
-			end
-		end
-	end
-
-	return CFrame.new(topPart.Position.X, highestTopY, topPart.Position.Z)
+	local topY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
+	return CFrame.new(nearestPart.Position.X, topY, nearestPart.Position.Z)
 end
 
 local function runBackgroundTimerReturn()
@@ -1125,10 +1102,7 @@ local function runBackgroundTimerReturn()
 		local prevPhase = runtime.phase
 		runtime.phase = "timer_return"
 
-		local currentRoot = getRootPart()
-		local areaAnchorPos = runtime.savedDigPosition or (currentRoot and currentRoot.Position)
-
-		-- Wait ~20 seconds after 0:00 before moving to nearest sand block
+		-- Wait ~20 seconds after 0:00 before moving to nearest SandBlocks part
 		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
 		while runtime.active and os.clock() < waitEnd do
 			local rem = math.max(0, math.ceil(waitEnd - os.clock()))
@@ -1137,26 +1111,26 @@ local function runBackgroundTimerReturn()
 		end
 
 		local aboveSandCf
-		local searchDeadline = os.clock() + 32.0
+		local searchDeadline = os.clock() + 10.0
 		while runtime.active and os.clock() < searchDeadline do
 			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(areaAnchorPos, r and r.Position)
+			aboveSandCf = findAboveNearestSandBlock(r and r.Position)
 			if aboveSandCf then
 				break
 			end
-			task.wait(0.35)
+			task.wait(0.25)
 		end
 
 		if runtime.active and aboveSandCf then
 			local walked = walkToSandBlock(aboveSandCf)
 			if walked then
 				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Walked to nearest sand")
+				setStatus("Walked to nearest SandBlock")
 			else
-				setStatus("Could not reach sand block")
+				setStatus("Could not reach SandBlock")
 			end
 		elseif runtime.active then
-			setStatus("No sand block found")
+			setStatus("No SandBlocks part found")
 		end
 
 		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
@@ -1319,6 +1293,9 @@ end
 local function equipToolDirect(tool)
 	if not tool or not tool:IsA("Tool") then return false end
 	local char = player.Character
+	if char and char:FindFirstChild(tool.Name) then
+		return true
+	end
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if hum then
 		pcall(function()
@@ -1371,6 +1348,10 @@ local function hookBackpackInstantEquip(backpack)
 	trackConnection(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active then return end
 		if child:IsA("Tool") and (runtime.autoUpgrade or runtime.autoRebirth) then
+			local latestShovel = runtime.latestBoughtItem.Shovel
+			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
+				return
+			end
 			equipToolDirect(child)
 			runtime.digCooldownUntil = 0
 		end
@@ -1727,29 +1708,48 @@ local function queryRemoteOwnership(itemName)
 	return nil
 end
 
-local function equipLatestBoughtForCategory(category)
+-- Ensures the latest bought item is equipped once without repeating every tick
+local function ensureLatestBoughtEquippedOnce(category)
 	local latest = runtime.latestBoughtItem[category]
 	if not latest or type(latest.name) ~= "string" then
 		return false
 	end
+
 	if category == "Shovel" then
-		return equipSlotOne(latest.name)
+		local char = player.Character
+		if char and char:FindFirstChild(latest.name) then
+			runtime.equippedLatestForCategory.Shovel = true
+			return true
+		end
+		if runtime.equippedLatestForCategory.Shovel then
+			return true
+		end
+		local equipped = equipSlotOne(latest.name)
+		if equipped then
+			runtime.equippedLatestForCategory.Shovel = true
+		end
+		return equipped
 	end
+
+	runtime.equippedLatestForCategory[category] = true
 	return true
 end
 
-local function recordLatestBoughtItem(entry)
+local function recordLatestBoughtItem(entry, isNewPurchase)
 	if not entry then return end
 	local cat = entry.category
 	local currentLatest = runtime.latestBoughtItem[cat]
-	if not currentLatest or entry.price >= (currentLatest.price or 0) then
+	if not currentLatest or entry.price > (currentLatest.price or 0) then
 		runtime.latestBoughtItem[cat] = {
 			name = entry.name,
 			price = entry.price,
 			category = cat,
 		}
+		runtime.equippedLatestForCategory[cat] = false
+	elseif isNewPurchase and string.lower(entry.name) == string.lower(currentLatest.name) then
+		runtime.equippedLatestForCategory[cat] = false
 	end
-	equipLatestBoughtForCategory(cat)
+	ensureLatestBoughtEquippedOnce(cat)
 end
 
 local function markCheaperItemsSkipped(purchasedEntry)
@@ -1779,7 +1779,7 @@ local function isItemOwnedOrSkipped(entry)
 
 	if entry.category == "Shovel" and hasToolInInventory(entry.name) then
 		runtime.ownedCache[key] = true
-		recordLatestBoughtItem(entry)
+		recordLatestBoughtItem(entry, false)
 		markCheaperItemsSkipped(entry)
 		return true
 	end
@@ -1787,7 +1787,7 @@ local function isItemOwnedOrSkipped(entry)
 	local serverOwned = queryRemoteOwnership(entry.name)
 	if serverOwned == true then
 		runtime.ownedCache[key] = true
-		recordLatestBoughtItem(entry)
+		recordLatestBoughtItem(entry, false)
 		markCheaperItemsSkipped(entry)
 		return true
 	end
@@ -1812,10 +1812,10 @@ local function tryUpgradeSmart()
 
 	checkIfRebirthOccurred()
 
-	-- Always keep latest bought Shovel / Backpack / Pet equipped for enabled categories
+	-- Make sure latest bought item is equipped once if not already equipped
 	for _, cat in ipairs({ "Shovel", "Backpack", "Pet" }) do
 		if runtime.upgradeCategories[cat] == true then
-			equipLatestBoughtForCategory(cat)
+			ensureLatestBoughtEquippedOnce(cat)
 		end
 	end
 
@@ -1868,10 +1868,10 @@ local function tryUpgradeSmart()
 
 		if confirmed == true or coinsSpent or gotTool then
 			runtime.ownedCache[string.lower(chosenEntry.name)] = true
-			recordLatestBoughtItem(chosenEntry)
+			recordLatestBoughtItem(chosenEntry, true)
 			markCheaperItemsSkipped(chosenEntry)
 			if chosenEntry.category == "Shovel" then
-				equipSlotOne(chosenEntry.name)
+				ensureLatestBoughtEquippedOnce("Shovel")
 				runtime.digCooldownUntil = 0
 			end
 			return true, "Upgraded: " .. chosenEntry.name
@@ -1930,7 +1930,7 @@ local function tryRebirth(coins)
 	return false, "Rebirth failed: " .. tostring(err)
 end
 
--- Always-on background watcher for 0:00 timer, 20s wait, & nearest sand block walk
+-- Always-on background watcher for 0:00 timer, 20s wait, & nearest SandBlocks walk
 task.spawn(function()
 	updateSavedDigPosition()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
