@@ -46,7 +46,7 @@ end
 
 local uiParent = resolveUiParent()
 
--- Hard-stop any previous SandHub instance before starting
+-- Stop any previous SandHub instance cleanly
 if _G.SandHubRuntime then
 	_G.SandHubRuntime.active = false
 	_G.SandHubRuntime.autoSell = false
@@ -105,7 +105,7 @@ local runtime = {
 	openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0,
 	timerTriggeredThisCycle = false,
-	lastPositiveTimerSeen = false,
+	lastTimerSeconds = nil,
 	savedDigPosition = nil,
 	savedDigCFrame = nil,
 	lastKnownRebirthCost = nil,
@@ -139,8 +139,11 @@ local function cleanupConnections()
 	clearDict(runtime.connections)
 end
 
--- Remotes
+-- Remotes & Crate Instances
 local eventsFolder = ReplicatedStorage:WaitForChild("Events", 5)
+local cratesFolder = ReplicatedStorage:FindFirstChild("Crates")
+local tier6HatCrateInst = cratesFolder and cratesFolder:FindFirstChild(TARGET_CRATE_NAME)
+
 local areaSellRemote = eventsFolder and eventsFolder:FindFirstChild("AreaSell")
 local backpackFullRemote = eventsFolder and eventsFolder:FindFirstChild("BackpackFull")
 local checkIfOwnedRemote = eventsFolder and eventsFolder:FindFirstChild("CheckIfOwned")
@@ -163,15 +166,13 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 	end))
 end
 
--- Capture exact BuyCrate / SendOpenCrate arguments if manually triggered
+-- Capture exact SendOpenCrate arguments if manually triggered (without touching BuyCrate)
 pcall(function()
 	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 			if runtime.active and getnamecallmethod() == "FireServer" then
-				if buyCrateRemote and rawequal(self, buyCrateRemote) then
-					runtime.capturedBuyArgs = table.pack(...)
-				elseif sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
+				if sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
 					runtime.capturedOpenArgs = table.pack(...)
 				end
 			end
@@ -280,7 +281,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.15"
+titleBar.Text = "SAND AUTO HUB v6.16"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -564,20 +565,6 @@ local function getCrateRubyPrice()
 	return DEFAULT_CRATE_COST_RUBIES
 end
 
-local function hasEnoughRubiesForCrate()
-	local rubies = getPlayerRubies()
-	if rubies == nil then
-		return false, nil, nil, "Cannot read Rubies"
-	end
-
-	local requiredRubies = getCrateRubyPrice()
-	if rubies < requiredRubies then
-		return false, rubies, requiredRubies, "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
-	end
-
-	return true, rubies, requiredRubies, nil
-end
-
 local function getTier6HatAmount()
 	local amountNode = getGuiRoot({ "Crates", "HatCratesFrame", "Scroll", TARGET_CRATE_NAME, "Amount" })
 	if not amountNode then return nil end
@@ -654,80 +641,72 @@ local function isBackpackFull()
 	return runtime.backpackFullSignal == true or isBackpackPopupVisible()
 end
 
--- Remote-first Auto Buy Crate with strict pre-buy Ruby check
-local function invokeOrFireBuyCrateRemote()
-	if not buyCrateRemote then
-		return false
+-- Fixed Auto Buy Crate: fires BuyCrate remote with (ReplicatedStorage.Crates.Tier6Hat, player.Name, 1)
+local function resolveBuyCrateRemote()
+	if buyCrateRemote and buyCrateRemote.Parent then
+		return buyCrateRemote
 	end
-	local hasRubies = select(1, hasEnoughRubiesForCrate())
-	if not hasRubies then
-		return false
+	local ev = ReplicatedStorage:FindFirstChild("Events")
+	buyCrateRemote = ev and ev:FindFirstChild("BuyCrate")
+	return buyCrateRemote
+end
+
+local function resolveTier6HatCrate()
+	if tier6HatCrateInst and tier6HatCrateInst.Parent then
+		return tier6HatCrateInst
 	end
-	local ok = pcall(function()
-		if runtime.capturedBuyArgs and runtime.capturedBuyArgs.n and runtime.capturedBuyArgs.n > 0 then
-			local args = { table.unpack(runtime.capturedBuyArgs, 1, runtime.capturedBuyArgs.n) }
-			if buyCrateRemote:IsA("RemoteEvent") then
-				buyCrateRemote:FireServer(table.unpack(args))
-			elseif buyCrateRemote:IsA("RemoteFunction") then
-				buyCrateRemote:InvokeServer(table.unpack(args))
-			end
-		else
-			if buyCrateRemote:IsA("RemoteEvent") then
-				buyCrateRemote:FireServer(TARGET_CRATE_NAME)
-			elseif buyCrateRemote:IsA("RemoteFunction") then
-				buyCrateRemote:InvokeServer(TARGET_CRATE_NAME)
-			end
-		end
-	end)
-	return ok == true
+	local cf = ReplicatedStorage:FindFirstChild("Crates")
+	tier6HatCrateInst = cf and cf:FindFirstChild(TARGET_CRATE_NAME)
+	return tier6HatCrateInst
 end
 
 local function performAutoBuyCrate()
-	local canAfford, _, _, failReason = hasEnoughRubiesForCrate()
-	if not canAfford then
-		runtime.lastBuyCrateStatus = failReason
-		return false, failReason
+	local remote = resolveBuyCrateRemote()
+	if not remote then
+		runtime.lastBuyCrateStatus = "BuyCrate remote not found"
+		return false, runtime.lastBuyCrateStatus
 	end
 
+	local rubies = getPlayerRubies()
+	local requiredRubies = getCrateRubyPrice()
+	if rubies ~= nil and rubies < requiredRubies then
+		runtime.lastBuyCrateStatus = "Need " .. tostring(math.floor(requiredRubies)) .. " Rubies (" .. tostring(math.floor(rubies)) .. ")"
+		return false, runtime.lastBuyCrateStatus
+	end
+
+	local crateInst = resolveTier6HatCrate() or TARGET_CRATE_NAME
 	local amountBefore = getTier6HatAmount()
-	runtime.lastBuyCrateStatus = "Buying crate via remote..."
+	runtime.lastBuyCrateStatus = "Buying Tier6Hat..."
 	setStatus(runtime.lastBuyCrateStatus)
 
-	if invokeOrFireBuyCrateRemote() then
-		local waitRemoteDeadline = os.clock() + 0.65
-		while runtime.active and os.clock() < waitRemoteDeadline do
-			local amountAfter = getTier6HatAmount()
-			if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
-				local okMsg = "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
-				runtime.lastBuyCrateStatus = okMsg
-				return true, okMsg
-			end
-			task.wait(0.08)
+	local ok, callErr = pcall(function()
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(crateInst, player.Name, 1)
+		elseif remote:IsA("RemoteFunction") then
+			remote:InvokeServer(crateInst, player.Name, 1)
 		end
-		runtime.lastBuyCrateStatus = "Fired BuyCrate"
-		return true, runtime.lastBuyCrateStatus
+	end)
+
+	if not ok then
+		runtime.lastBuyCrateStatus = "BuyCrate error: " .. tostring(callErr)
+		return false, runtime.lastBuyCrateStatus
 	end
 
-	local canAffordFallback, _, _, fallbackReason = hasEnoughRubiesForCrate()
-	if not canAffordFallback then
-		runtime.lastBuyCrateStatus = fallbackReason
-		return false, fallbackReason
+	local waitDeadline = os.clock() + 0.6
+	while runtime.active and os.clock() < waitDeadline do
+		local amountAfter = getTier6HatAmount()
+		if amountAfter ~= nil and (amountBefore == nil or amountAfter > amountBefore) then
+			runtime.lastBuyCrateStatus = "Bought Tier6Hat (" .. tostring(amountAfter) .. ")"
+			return true, runtime.lastBuyCrateStatus
+		end
+		task.wait(0.06)
 	end
 
-	local checkoutBtn = getGuiRoot({ "Crates", "CheckoutFrame", "Checkout" })
-	local promptYes = getGuiRoot({ "PromptPurchase", "Yes" })
-	if checkoutBtn or promptYes then
-		activateGuiControl(checkoutBtn)
-		activateGuiControl(promptYes)
-		runtime.lastBuyCrateStatus = "Sent crate purchase"
-		return true, runtime.lastBuyCrateStatus
-	end
-
-	runtime.lastBuyCrateStatus = "BuyCrate remote missing"
-	return false, runtime.lastBuyCrateStatus
+	runtime.lastBuyCrateStatus = "Fired BuyCrate (Tier6Hat)"
+	return true, runtime.lastBuyCrateStatus
 end
 
--- Separate Auto Open Crate logic
+-- Separate Auto Open Crate logic (kept intact from working flow)
 local function fireCrateRemote(remote, packedArgs)
 	if not remote then return false, "Remote missing" end
 	return pcall(function()
@@ -857,41 +836,46 @@ local function walkToSandBlock(aboveSandCf)
 	hum.Sit = false
 	root.Anchored = false
 
-	local standGoal = aboveSandCf.Position + Vector3.new(0, 2.5, 0)
+	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
 	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	if horizDist <= 5.0 then
+	if horizDist <= 4.5 then
 		return true
 	end
 
 	setStatus("0:00 - walking to nearest sand...")
 
 	local path = PathfindingService:CreatePath({
-		AgentRadius = 2.0,
-		AgentHeight = 5.0,
+		AgentRadius = 1.8,
+		AgentHeight = 4.5,
 		AgentCanJump = true,
 	})
-	local ok = pcall(function()
+	local pathOk = pcall(function()
 		path:ComputeAsync(root.Position, standGoal)
 	end)
 
-	if ok and path.Status == Enum.PathStatus.Success then
+	if pathOk and path.Status == Enum.PathStatus.Success then
 		local waypoints = path:GetWaypoints()
-		if #waypoints > 1 then
-			for i = 2, #waypoints do
-				if not runtime.active then break end
-				local curRoot = getRootPart()
-				local curHum = char:FindFirstChildOfClass("Humanoid")
-				if not curRoot or not curHum then break end
+		for i = 2, #waypoints do
+			if not runtime.active then break end
+			local curRoot = getRootPart()
+			local curHum = char:FindFirstChildOfClass("Humanoid")
+			if not curRoot or not curHum then break end
 
-				local wp = waypoints[i]
-				if wp.Action == Enum.PathWaypointAction.Jump then
-					curHum.Jump = true
-				end
-				curHum:MoveTo(wp.Position)
-				local reached = curHum.MoveToFinished:Wait()
-				if not reached then
+			local wp = waypoints[i]
+			if wp.Action == Enum.PathWaypointAction.Jump then
+				curHum.Jump = true
+			end
+
+			curHum:MoveTo(wp.Position)
+			local wpDeadline = os.clock() + 3.0
+			while runtime.active and os.clock() < wpDeadline do
+				local rNow = getRootPart()
+				if not rNow then break end
+				local dWp = (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude
+				if dWp <= 3.5 then
 					break
 				end
+				task.wait(0.1)
 			end
 		end
 	end
@@ -903,16 +887,16 @@ local function walkToSandBlock(aboveSandCf)
 		if not curRoot or not curHum then break end
 
 		local remaining = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if remaining <= 5.0 then
+		if remaining <= 4.5 then
 			return true
 		end
 
 		curHum:MoveTo(standGoal)
-		task.wait(0.2)
+		task.wait(0.15)
 	end
 
 	local finalRoot = getRootPart()
-	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 7.0 then
+	if finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.5 then
 		return true
 	end
 
@@ -980,35 +964,48 @@ local function parseTimerSeconds(txt)
 	return nil
 end
 
-local function inspectTimerState()
-	local sawAnyTimer = false
-	local sawPositive = false
-	local sawZero = false
+local function readCurrentTimerSeconds()
+	local bestSeconds = nil
 
-	local function scanContainer(rootObj)
-		if not rootObj then return end
-		for _, desc in ipairs(rootObj:GetDescendants()) do
-			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-				local fullName = string.lower(desc:GetFullName())
-				local isTimerNamed = string.find(fullName, "timeleft", 1, true) ~= nil
-					or string.find(fullName, "timer", 1, true) ~= nil
-				local secs = parseTimerSeconds(desc.Text)
-				if secs ~= nil and (isTimerNamed or string.find(desc.Text, ":", 1, true) ~= nil or string.find(string.lower(desc.Text), "time", 1, true) ~= nil) then
-					sawAnyTimer = true
-					if secs <= 0 then
-						sawZero = true
-					elseif secs > 0 then
-						sawPositive = true
+	local function checkNode(node)
+		if not node or not (node:IsA("TextLabel") or node:IsA("TextButton")) then
+			return
+		end
+		local secs = parseTimerSeconds(node.Text)
+		if secs ~= nil then
+			if bestSeconds == nil or secs < bestSeconds then
+				bestSeconds = secs
+			end
+		end
+	end
+
+	local timeLeftGui = getGuiRoot({ "Popups", "TimeLeft" })
+	if timeLeftGui then
+		checkNode(timeLeftGui)
+		for _, desc in ipairs(timeLeftGui:GetDescendants()) do
+			checkNode(desc)
+		end
+		if bestSeconds ~= nil then
+			return bestSeconds
+		end
+	end
+
+	for _, rootGui in ipairs({ playerGui:FindFirstChild("Gui"), StarterGui:FindFirstChild("Gui") }) do
+		if rootGui then
+			for _, desc in ipairs(rootGui:GetDescendants()) do
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					local lowerName = string.lower(desc.Name)
+					if string.find(lowerName, "timeleft", 1, true)
+						or string.find(lowerName, "timer", 1, true)
+						or string.find(desc.Text, ":", 1, true) ~= nil then
+						checkNode(desc)
 					end
 				end
 			end
 		end
 	end
 
-	scanContainer(playerGui:FindFirstChild("Gui"))
-	scanContainer(StarterGui:FindFirstChild("Gui"))
-
-	return sawZero, sawPositive, sawAnyTimer
+	return bestSeconds
 end
 
 local function updateSavedDigPosition()
@@ -1025,9 +1022,6 @@ end
 
 local function isSandCandidatePart(part)
 	if not part or not part:IsA("BasePart") then return false end
-	if not part.CanCollide and not part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-		return false
-	end
 	local lowerName = string.lower(part.Name)
 	return string.find(lowerName, "sand", 1, true) ~= nil
 		or string.find(lowerName, "dig", 1, true) ~= nil
@@ -1063,7 +1057,7 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 		local ref = originPos or anchor
 		local horiz = Vector2.new(part.Position.X - ref.X, part.Position.Z - ref.Z).Magnitude
 		local vert = math.abs(part.Position.Y - ref.Y)
-		if horiz <= 80 and vert <= 40 then
+		if horiz <= 90 and vert <= 45 then
 			local dist = (part.Position - anchor).Magnitude
 			if dist < bestDist then
 				bestDist = dist
@@ -1090,9 +1084,9 @@ local function findAboveNearestSandBlock(originPos, currentPos)
 	local highestTopY = nearestPart.Position.Y + (nearestPart.Size.Y * 0.5)
 
 	for _, part in ipairs(sandParts) do
-		if math.abs(part.Position.X - nearestPart.Position.X) <= 3.0
-			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 3.0
-			and math.abs(part.Position.Y - nearestPart.Position.Y) <= 20 then
+		if math.abs(part.Position.X - nearestPart.Position.X) <= 3.5
+			and math.abs(part.Position.Z - nearestPart.Position.Z) <= 3.5
+			and math.abs(part.Position.Y - nearestPart.Position.Y) <= 25 then
 			local partTopY = part.Position.Y + (part.Size.Y * 0.5)
 			if partTopY > highestTopY then
 				highestTopY = partTopY
@@ -1106,18 +1100,22 @@ end
 
 local function runBackgroundTimerReturn()
 	local now = os.clock()
-	local zeroNow, positiveNow = inspectTimerState()
+	local secs = readCurrentTimerSeconds()
 
-	if positiveNow then
-		runtime.lastPositiveTimerSeen = true
+	if secs ~= nil and secs > 0 then
+		runtime.lastTimerSeconds = secs
 		runtime.timerTriggeredThisCycle = false
 		updateSavedDigPosition()
 		return
 	end
 
-	if zeroNow and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
+	local hitZero = (secs ~= nil and secs <= 0)
+		or (secs == nil and runtime.lastTimerSeconds ~= nil and runtime.lastTimerSeconds <= 1.5)
+
+	if hitZero and not runtime.timerTriggeredThisCycle and now >= runtime.timerReturnCooldownUntil then
 		runtime.timerTriggeredThisCycle = true
 		runtime.timerReturnCooldownUntil = now + 4.0
+		runtime.lastTimerSeconds = nil
 
 		local prevPhase = runtime.phase
 		runtime.phase = "timer_return"
@@ -1158,7 +1156,7 @@ local function runBackgroundTimerReturn()
 		end
 
 		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
-	elseif not zeroNow then
+	elseif secs == nil or secs > 0 then
 		runtime.timerTriggeredThisCycle = false
 		updateSavedDigPosition()
 	end
@@ -1986,7 +1984,7 @@ task.spawn(function()
 				end
 			end
 
-			-- Priority 5: Remote-first Auto Buy Crate (only if enough Rubies)
+			-- Priority 5: Separate Auto Buy Crate
 			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
 				runtime.busy = true
 				runtime.phase = "buy_crate"
