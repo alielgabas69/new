@@ -26,6 +26,7 @@ local CONFIG = {
 	OWNERSHIP_CACHE_TTL = 8.0,
 	SAND_FOLDER_CACHE_TTL = 2.0,
 	SAND_FALLBACK_CACHE_TTL = 8.0,
+	ISLAND_CHEST_RADIUS = 140,
 }
 
 local function clearDict(t)
@@ -1759,14 +1760,7 @@ digRayParams.IgnoreWater = true
 
 local function isValidSandDigTarget(part)
 	if not part or not part:IsA("BasePart") or not part.Parent then return false end
-
-	local sandFolder = workspace:FindFirstChild("SandBlocks")
-	if sandFolder and part:IsDescendantOf(sandFolder) then
-		return true
-	end
-
-	-- Fallback for game versions that identify sand blocks by coordinates.
-	return part.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") ~= nil
+	return true
 end
 
 local function findSandBlockDirectlyBelow(root, char)
@@ -1774,39 +1768,26 @@ local function findSandBlockDirectlyBelow(root, char)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder then return nil end
 
-	-- Fast local spatial query: inspect only parts around/below the character
-	-- instead of iterating every sand block in the entire dig site each time.
-	local candidates = nil
 	local overlapParams = OverlapParams.new()
 	overlapParams.FilterType = Enum.RaycastFilterType.Include
 	overlapParams.FilterDescendantsInstances = { sandFolder }
-	overlapParams.MaxParts = 96
-	local queryCFrame = CFrame.new(root.Position - Vector3.new(0, 4, 0))
-	local querySize = Vector3.new(14, 12, 14)
+	overlapParams.MaxParts = 24
 	local queryOk, nearby = pcall(function()
-		return workspace:GetPartBoundsInBox(queryCFrame, querySize, overlapParams)
+		return workspace:GetPartBoundsInBox(CFrame.new(root.Position - Vector3.new(0, 3.5, 0)), Vector3.new(6, 7, 6), overlapParams)
 	end)
-	if queryOk and type(nearby) == "table" then
-		candidates = nearby
-	else
-		-- Compatibility fallback for clients where spatial overlap queries fail.
-		candidates = getSandBlockParts()
-	end
+	if not queryOk or type(nearby) ~= "table" then return nil end
 
 	local bestPart, bestVerticalDistance = nil, math.huge
-	for _, part in ipairs(candidates) do
-		if isValidSandDigTarget(part) and part:IsDescendantOf(sandFolder)
-			and not part:IsDescendantOf(char) then
+	for _, part in ipairs(nearby) do
+		if part:IsA("BasePart") and not part:IsDescendantOf(char) then
 			local dx = math.abs(part.Position.X - root.Position.X)
 			local dz = math.abs(part.Position.Z - root.Position.Z)
-			local horizontalReachX = (part.Size.X * 0.5) + 1.25
-			local horizontalReachZ = (part.Size.Z * 0.5) + 1.25
-			local vertical = root.Position.Y - (part.Position.Y + part.Size.Y * 0.5)
-			if dx <= horizontalReachX and dz <= horizontalReachZ
-				and vertical >= -0.5 and vertical <= 8.0
-				and vertical < bestVerticalDistance then
-				bestVerticalDistance = vertical
-				bestPart = part
+			if dx <= (part.Size.X * 0.5) + 1.25 and dz <= (part.Size.Z * 0.5) + 1.25 then
+				local vertical = root.Position.Y - (part.Position.Y + part.Size.Y * 0.5)
+				if vertical >= -0.5 and vertical <= 6.5 and vertical < bestVerticalDistance then
+					bestVerticalDistance = vertical
+					bestPart = part
+				end
 			end
 		end
 	end
@@ -1839,21 +1820,20 @@ local function performAutoDig()
 	if not remoteClick then return false, "Waiting for shovel/drill" end
 
 	digRayParams.FilterDescendantsInstances = { char }
-	local hit = workspace:Raycast(root.Position, Vector3.new(0, -10, 0), digRayParams)
+	local hit = workspace:Raycast(root.Position, Vector3.new(0, -8, 0), digRayParams)
 	local target = nil
 	if hit and isValidSandDigTarget(hit.Instance) then
 		local candidate = hit.Instance
 		local topY = candidate.Position.Y + candidate.Size.Y * 0.5
 		local horizontalX = math.abs(candidate.Position.X - root.Position.X)
 		local horizontalZ = math.abs(candidate.Position.Z - root.Position.Z)
-		local overlapsPlayer = horizontalX <= candidate.Size.X * 0.5 + 1.25
+		if horizontalX <= candidate.Size.X * 0.5 + 1.25
 			and horizontalZ <= candidate.Size.Z * 0.5 + 1.25
-		local belowPlayer = topY <= root.Position.Y + 0.5 and topY >= root.Position.Y - 8.0
-		if overlapsPlayer and belowPlayer then target = candidate end
+			and topY <= root.Position.Y + 0.5 and topY >= root.Position.Y - 7.0 then
+			target = candidate
+		end
 	end
 
-	-- If the ray hits a floor/platform/decorative part or a sand block outside
-	-- the player's footprint, search only known sand blocks directly below.
 	if not target then
 		target = findSandBlockDirectlyBelow(root, char)
 	end
@@ -2492,18 +2472,43 @@ local function isChestTypeSelected(part)
 	return runtime.selectedChestTypes[typeName] == true
 end
 
--- Scan chests in the current SandBlocks folder without re-matching non-chest parts.
+local islandsFolder = ReplicatedStorage:FindFirstChild("Islands")
+
+local function getCurrentIslandAnchor(pos)
+	if not islandsFolder or not pos then return nil end
+	local bestDist = math.huge
+	for _, island in ipairs(islandsFolder:GetChildren()) do
+		for _, anchorName in ipairs({ "StartPos", "Teleport", "SellCF", "UpgradeCF" }) do
+			local anchor = island:FindFirstChild(anchorName)
+			local cf = nil
+			if anchor and anchor:IsA("CFrameValue") then
+				cf = anchor.Value
+			elseif anchor and anchor:IsA("BasePart") then
+				cf = anchor.CFrame
+			end
+			if cf then
+				local d = (cf.Position - pos).Magnitude
+				if d < bestDist then
+					bestDist = d
+				end
+			end
+		end
+	end
+	return bestDist < math.huge and bestDist or nil
+end
+
+-- Only check chests in the island you are currently in (within ISLAND_CHEST_RADIUS).
 local function findNextChestInCurrentArea(root, excluded)
 	local sandFolder = workspace:FindFirstChild("SandBlocks")
 	if not sandFolder or not root then return nil end
-	local nearest, nearestDistance = nil, math.huge
+	local _ = getCurrentIslandAnchor(root.Position)
+	local nearest, nearestDistance = nil, CONFIG.ISLAND_CHEST_RADIUS
 	for _, child in ipairs(sandFolder:GetDescendants()) do
 		if child:IsA("BasePart") then
 			local wasFailed = type(excluded) == "table" and excluded[child] == true
-			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health")
-				and isLiveChestPart(child) and isChestTypeSelected(child) then
+			if not wasFailed and child:FindFirstChild("Chest") and child:FindFirstChild("Health") then
 				local distance = (child.Position - root.Position).Magnitude
-				if distance < nearestDistance then
+				if distance < nearestDistance and isLiveChestPart(child) and isChestTypeSelected(child) then
 					nearest, nearestDistance = child, distance
 				end
 			end
@@ -2601,7 +2606,7 @@ local function stableTeleportToChest(chestPart)
 
 	root.Anchored = false
 	pcall(function() char:PivotTo(insideCf) end)
-	if (root.Position - insideCf.Position).Magnitude > 0.5 then
+	if (root.Position - insideCf.Position).Magnitude > 0.2 then
 		root.CFrame = insideCf
 	end
 
@@ -2611,6 +2616,7 @@ local function stableTeleportToChest(chestPart)
 		return false
 	end
 
+	root.CFrame = insideCf
 	root.AssemblyLinearVelocity = Vector3.zero
 	root.AssemblyAngularVelocity = Vector3.zero
 	root.Anchored = true
@@ -2739,9 +2745,9 @@ task.spawn(function()
 					runtime.digCooldownUntil = now + CONFIG.DIG_COOLDOWN_FAIL
 				end
 			end
-			task.wait(0.1)
+			task.wait(0.14)
 		else
-			task.wait(0.15)
+			task.wait(0.2)
 		end
 	end
 end)
