@@ -54,6 +54,7 @@ local runtime = {
 	autoUpgrade = false,
 	upgradeCategories = { Shovel = true, Backpack = true, Pet = true },
 	autoDig = false,
+	autoDigChests = false,
 	autoRebirth = false,
 	autoBuyCrate = false,
 	autoOpenCrate = false,
@@ -95,8 +96,8 @@ local runtime = {
 
 if _G.SandHubRuntime then
 	local old = _G.SandHubRuntime
-	old.active, old.autoSell, old.autoUpgrade, old.autoDig, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate, old.antiAFK =
-		false, false, false, false, false, false, false, false
+	old.active, old.autoSell, old.autoUpgrade, old.autoDig, old.autoDigChests, old.autoRebirth, old.autoBuyCrate, old.autoOpenCrate, old.antiAFK =
+		false, false, false, false, false, false, false, false, false
 	if type(old.connections) == "table" then
 		for _, conn in ipairs(old.connections) do pcall(function() conn:Disconnect() end) end
 	end
@@ -955,8 +956,9 @@ end
 -- Create Tabs
 local mainPage = createTab("Main", 1)
 local upgradesPage = createTab("Upgrades", 2)
-local cratesPage = createTab("Crates", 3)
-local controlPage = createTab("Control", 4)
+local chestsPage = createTab("Chests", 3)
+local cratesPage = createTab("Crates", 4)
+local controlPage = createTab("Control", 5)
 
 -- MAIN TAB
 local autoFarmSection = createCollapsibleSection(mainPage, "Auto Farm", 1)
@@ -1003,7 +1005,7 @@ statusDetailsLabel.ZIndex = 8
 statusDetailsLabel.Parent = statusCard
 
 local function anyToggleEnabled()
-	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig
+	return runtime.autoSell or runtime.autoUpgrade or runtime.autoDig or runtime.autoDigChests
 		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
 end
 
@@ -1070,6 +1072,10 @@ end
 bindRuntimeToggle(mainPage, autoFarmSection, "Auto Dig", "Automatically digs the sand block directly beneath you", 3, "autoDig")
 bindRuntimeToggle(mainPage, autoFarmSection, "Auto Sell", "Sell automatically when the backpack is full", 4, "autoSell")
 bindRuntimeToggle(mainPage, autoFarmSection, "Auto Rebirth", "Automatically rebirths once required coins are reached", 5, "autoRebirth")
+
+-- CHESTS TAB
+local chestsSection = createCollapsibleSection(chestsPage, "Chest Automation", 1)
+bindRuntimeToggle(chestsPage, chestsSection, "Auto Dig Chests", "Finds and digs chests in your current SandBlocks area", 2, "autoDigChests")
 
 -- CRATES TAB
 local cratesSection = createCollapsibleSection(cratesPage, "Crate Automation", 1)
@@ -2235,10 +2241,131 @@ task.spawn(function()
 	end
 end)
 
+-- Chest detection: live chests are coordinate-named BaseParts directly under
+-- Workspace.SandBlocks, with Chest and Health children (confirmed from Explorer).
+local CHEST_SCAN_RADIUS = 85
+local CHEST_MAX_VERTICAL_DELTA = 28
+local CHEST_DIG_INTERVAL = 0.22
+
+local function isLiveChestPart(part)
+    if not part or not part:IsA("BasePart") or not part.Parent then return false end
+    local sandFolder = workspace:FindFirstChild("SandBlocks")
+    if not sandFolder or part.Parent ~= sandFolder then return false end
+    local chestMarker = part:FindFirstChild("Chest")
+    local health = part:FindFirstChild("Health")
+    if not chestMarker or not health or not health:IsA("ValueBase") then return false end
+    local hp = tonumber(health.Value)
+    return hp ~= nil and hp > 0
+end
+
+local function findNearestChestInCurrentArea(root)
+    local sandFolder = workspace:FindFirstChild("SandBlocks")
+    if not sandFolder or not root then return nil end
+    local nearest, nearestDistance = nil, CHEST_SCAN_RADIUS
+    for _, child in ipairs(sandFolder:GetChildren()) do
+        if isLiveChestPart(child) then
+            local delta = child.Position - root.Position
+            local horizontal = Vector3.new(delta.X, 0, delta.Z).Magnitude
+            if horizontal <= CHEST_SCAN_RADIUS and math.abs(delta.Y) <= CHEST_MAX_VERTICAL_DELTA then
+                local distance = delta.Magnitude
+                if distance < nearestDistance then
+                    nearest, nearestDistance = child, distance
+                end
+            end
+        end
+    end
+    return nearest
+end
+
+local function getEquippedRemoteClick()
+    local char = player.Character
+    if not char then return nil end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") then
+            local remote = child:FindFirstChild("RemoteClick", true)
+            if remote then return remote end
+        end
+    end
+    return nil
+end
+
+local function fireChestDig(remoteClick, chestPart)
+    if not remoteClick or not chestPart or not chestPart.Parent then return false end
+    local ok = pcall(function()
+        if remoteClick:IsA("RemoteEvent") then
+            remoteClick:FireServer(chestPart)
+        elseif remoteClick:IsA("RemoteFunction") then
+            remoteClick:InvokeServer(chestPart)
+        end
+    end)
+    return ok
+end
+
+-- Auto Dig Chests runs independently of the normal Auto Dig toggle. It only
+-- scans direct children of the current SandBlocks folder and nearby depth layer.
+task.spawn(function()
+    while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
+        if runtime.autoDigChests and not runtime.busy then
+            runtime.busy = true
+            runtime.phase = "chest_dig"
+            local okRun, errRun = pcall(function()
+                local root = getRootPart()
+                if not root then
+                    setStatus("Chest Dig: waiting for character")
+                    return
+                end
+                local chestPart = findNearestChestInCurrentArea(root)
+                if not chestPart then
+                    setStatus("Chest Dig: no nearby chest")
+                    return
+                end
+
+                -- Move just above the chest's sand cell so the shovel targets it.
+                local targetCFrame = chestPart.CFrame + Vector3.new(0, chestPart.Size.Y * 0.5 + 1.5, 0)
+                root.CFrame = targetCFrame
+                task.wait(0.15)
+                setStatus("Chest Dig: " .. chestPart.Name)
+
+                local noProgressSince = os.clock()
+                local lastHealth = tonumber(chestPart.Health.Value) or 0
+                while runtime.active and runtime.autoDigChests and isLiveChestPart(chestPart) do
+                    local currentRoot = getRootPart()
+                    if not currentRoot then break end
+                    local remoteClick = getEquippedRemoteClick()
+                    if not remoteClick then
+                        setStatus("Chest Dig: waiting for shovel")
+                        task.wait(0.4)
+                    else
+                        fireChestDig(remoteClick, chestPart)
+                        task.wait(CHEST_DIG_INTERVAL)
+                        if not isLiveChestPart(chestPart) then break end
+                        local healthNow = tonumber(chestPart.Health.Value) or 0
+                        if healthNow < lastHealth then
+                            lastHealth = healthNow
+                            noProgressSince = os.clock()
+                        elseif os.clock() - noProgressSince > 8 then
+                            -- Stop retrying a chest the game is not accepting; rescan nearby.
+                            break
+                        end
+                    end
+                end
+            end)
+            if not okRun then
+                setStatus("Chest Dig error: " .. tostring(errRun))
+            end
+            runtime.phase = "idle"
+            runtime.busy = false
+            task.wait(0.15)
+        else
+            task.wait(0.2)
+        end
+    end
+end)
+
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDig and not runtime.busy then
+		if runtime.autoDig and not runtime.autoDigChests and not runtime.busy then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				local dug, digErr = performAutoDig()
