@@ -195,7 +195,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v6.22"
+titleBar.Text = "SAND AUTO HUB v6.23"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -588,11 +588,11 @@ local function moveToCFrameSafe(cf, yLift)
 	root.Anchored = true
 	zeroCharacterVelocities(char, root)
 	root.CFrame = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
-	task.wait(0.2)
+	task.wait(0.06)
 	zeroCharacterVelocities(char, root)
 	root.Anchored = false
 	if hum then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
-	task.wait(0.08)
+	task.wait(0.03)
 	zeroCharacterVelocities(char, root)
 	return true
 end
@@ -797,7 +797,7 @@ local function performAutoSell()
 		end)
 	end
 	fireSell()
-	task.wait(0.25)
+	task.wait(0.08)
 	local coinsAfter = getPlayerCoins()
 	if (coinsBefore ~= nil and coinsAfter ~= nil and coinsAfter > coinsBefore) or not isBackpackFull() then
 		runtime.backpackFullSignal = false
@@ -810,11 +810,12 @@ local function performAutoSell()
 	end
 	setStatus("Moving to SellHut...")
 	moveToCFrameSafe(hutCf, 3.5)
-	local sellEnd = os.clock() + 3.0
+	local sellEnd = os.clock() + 1.5
 	while runtime.active and runtime.autoSell and os.clock() < sellEnd do
 		fireSell()
-		task.wait(0.3)
-		if not isBackpackFull() then break end
+		task.wait(0.08)
+		local cNow = getPlayerCoins()
+		if not isBackpackFull() or (coinsBefore ~= nil and cNow ~= nil and cNow > coinsBefore) then break end
 	end
 	setStatus("Returning...")
 	moveToCFrameSafe(returnCf, 2.5)
@@ -1286,7 +1287,7 @@ task.spawn(function()
 			resetUpgradeProgressIfRebirthed()
 
 			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil and isBackpackFull() then
-				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 2.5 end)
+				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 0.4 end)
 				return
 			end
 
