@@ -1627,13 +1627,3 @@ task.spawn(function()
 	end
 	cleanupConns()
 end)
-```[cite: 1]
-
-### Verification
-Run the script in-game and toggle **Auto Dig** or trigger a rebirth while holding multiple tools in your backpack[cite: 1]. Confirm that the yellow `Backpack` parent warning stops appearing in the console and that your highest-tier shovel equips cleanly[cite: 1, 2].
-
-<ElicitationsGroup message="What would you like to do next?">
-  <Elicitation label="Warning still appears" query="The Backpack parent warning still appears in console after this change."/>
-  <Elicitation label="Wrong shovel picked" query="It equipped a different shovel than the best one I have in my backpack."/>
-  <Elicitation label="Test another toggle" query="Let's check how Auto Sell or Auto Upgrade behaves next."/>
-</ElicitationsGroup>
