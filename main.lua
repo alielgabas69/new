@@ -395,15 +395,36 @@ trackConn(minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
+local function getRootPart()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function restoreNormalHumanoidState(char, root, hum, forceGettingUp)
+	if root then
+		root.Anchored = false
+	end
+	if hum then
+		local wasStuck = hum.PlatformStand or hum.Sit or (hum:GetState() == Enum.HumanoidStateType.Physics)
+		hum.PlatformStand = false
+		hum.Sit = false
+		hum.AutoRotate = true
+		if forceGettingUp and wasStuck then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end
+	end
+end
+
 trackConn(closeBtn.MouseButton1Click:Connect(function()
 	runtime.active, runtime.antiAfk, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
 		false, false, false, false, false, false, false, false
 	cleanupConns()
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if root then root.Anchored = false end
-	if hum then hum.PlatformStand = false end
+	restoreNormalHumanoidState(char, root, hum, true)
 	screenGui:Destroy()
 end))
 
@@ -425,11 +446,6 @@ do
 			dragging = false
 		end
 	end))
-end
-
-local function getRootPart()
-	local char = player.Character
-	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
 local function zeroCharacterVelocities(char, root)
@@ -644,15 +660,14 @@ local function moveToCFrameSafe(cf, yLift)
 	local char, root = player.Character, getRootPart()
 	if not char or not root or not cf then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then hum.PlatformStand = false; hum.Sit = false end
+	restoreNormalHumanoidState(char, root, hum, true)
 	local _, yRot = cf:ToEulerAnglesYXZ()
 	root.Anchored = true
 	zeroCharacterVelocities(char, root)
 	root.CFrame = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
 	task.wait(0.06)
 	zeroCharacterVelocities(char, root)
-	root.Anchored = false
-	if hum then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
+	restoreNormalHumanoidState(char, root, hum, false)
 	task.wait(0.03)
 	zeroCharacterVelocities(char, root)
 	return true
@@ -667,9 +682,7 @@ local function walkToSandBlock(aboveSandCf)
 		local root = getRootPart()
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		if not char or not root or not hum or hum.Health <= 0 then return nil, nil, nil end
-		hum.PlatformStand = false
-		hum.Sit = false
-		root.Anchored = false
+		restoreNormalHumanoidState(char, root, hum, false)
 		return char, root, hum
 	end
 	local function distanceTo(goal, root)
@@ -690,47 +703,61 @@ local function walkToSandBlock(aboveSandCf)
 		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= 4.5
 	end
 
-	local _, root = getLiveCharacter()
+	local char, root, hum = getLiveCharacter()
 	if not root then return false end
-	if distanceTo(standGoal, root) <= 4.0 then return true end
+	if distanceTo(standGoal, root) <= 4.0 then
+		restoreNormalHumanoidState(char, root, hum, false)
+		return true
+	end
 	setStatus("Walking to nearest SandBlock...")
 
+	local reached = false
 	for attempt = 1, 3 do
-		if not runtime.active or runtime.phase ~= "timer_return" then return false end
+		if not runtime.active or runtime.phase ~= "timer_return" then break end
 		local _, currentRoot = getLiveCharacter()
 		if not currentRoot then
 			task.wait(0.25)
 		else
 			local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
 			local pathOk = pcall(function() path:ComputeAsync(currentRoot.Position, standGoal) end)
-			local reachedByPath = false
 			if pathOk and path.Status == Enum.PathStatus.Success then
 				local waypoints = path:GetWaypoints()
-				reachedByPath = true
 				for i = 2, #waypoints do
-					if not runtime.active or runtime.phase ~= "timer_return" then return false end
+					if not runtime.active or runtime.phase ~= "timer_return" then break end
 					local _, liveRoot, liveHum = getLiveCharacter()
-					if not liveRoot or not liveHum then reachedByPath = false; break end
+					if not liveRoot or not liveHum then break end
 					local wp = waypoints[i]
-					if wp.Action == Enum.PathWaypointAction.Jump then liveHum.Jump = true end
-					local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
-					if not moveAndWait(wp.Position, timeout) then reachedByPath = false; break end
+					if distanceTo(wp.Position, liveRoot) > 2.5 then
+						if wp.Action == Enum.PathWaypointAction.Jump then
+							local state = liveHum:GetState()
+							if state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall then
+								liveHum.Jump = true
+							end
+						end
+						local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
+						if not moveAndWait(wp.Position, timeout) then break end
+					end
 				end
-			else
-				reachedByPath = false
 			end
 
 			local _, afterPathRoot = getLiveCharacter()
-			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then return true end
+			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then
+				reached = true
+				break
+			end
 
 			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 6, 8, 18)
-			if moveAndWait(standGoal, directTimeout) then return true end
+			if moveAndWait(standGoal, directTimeout) then
+				reached = true
+				break
+			end
 		end
 		task.wait(0.35)
 	end
 
-	local _, finalRoot = getLiveCharacter()
-	return finalRoot ~= nil and distanceTo(standGoal, finalRoot) <= 6.0
+	local doneChar, doneRoot, doneHum = getLiveCharacter()
+	restoreNormalHumanoidState(doneChar, doneRoot, doneHum, false)
+	return reached or (doneRoot ~= nil and distanceTo(standGoal, doneRoot) <= 6.0)
 end
 
 local function findNearestSellHut(originPos)
@@ -1534,3 +1561,13 @@ task.spawn(function()
 	cleanupConns()
 end)
 ```[cite: 1]
+
+### How to Verify
+* Test walking, turning, and jumping after an **Auto Sell** cycle and after a **10-second timer walk** to confirm your character turns smoothly and plays normal movement animations instead of sliding in a fixed pose[cite: 1].
+* Press **Left Ctrl** to confirm the GUI toggles cleanly between hidden and visible without resetting your active toggles[cite: 1].
+
+<ElicitationsGroup message="If your character still feels stiff after testing this version:">
+  <Elicitation label="Still stiff after sell" query="The character still feels stiff right after Auto Sell moves to SellHut and returns."/>
+  <Elicitation label="Still stiff after timer" query="The character still feels stiff right after the 10-second timer walk to a SandBlock."/>
+  <Elicitation label="Reset character state" query="Can you add a quick keybind or button to reset my character's movement state if it ever gets stuck?"/>
+</ElicitationsGroup>
