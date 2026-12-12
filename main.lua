@@ -1560,14 +1560,3 @@ task.spawn(function()
 	end
 	cleanupConns()
 end)
-```[cite: 1]
-
-### How to Verify
-* Test walking, turning, and jumping after an **Auto Sell** cycle and after a **10-second timer walk** to confirm your character turns smoothly and plays normal movement animations instead of sliding in a fixed pose[cite: 1].
-* Press **Left Ctrl** to confirm the GUI toggles cleanly between hidden and visible without resetting your active toggles[cite: 1].
-
-<ElicitationsGroup message="If your character still feels stiff after testing this version:">
-  <Elicitation label="Still stiff after sell" query="The character still feels stiff right after Auto Sell moves to SellHut and returns."/>
-  <Elicitation label="Still stiff after timer" query="The character still feels stiff right after the 10-second timer walk to a SandBlock."/>
-  <Elicitation label="Reset character state" query="Can you add a quick keybind or button to reset my character's movement state if it ever gets stuck?"/>
-</ElicitationsGroup>
