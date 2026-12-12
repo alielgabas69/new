@@ -402,13 +402,22 @@ end
 
 local function restoreNormalHumanoidState(char, root, hum, forceGettingUp)
 	if root then
-		root.Anchored = false
+		pcall(function() root.Anchored = false end)
 	end
 	if hum then
-		local wasStuck = hum.PlatformStand or hum.Sit or (hum:GetState() == Enum.HumanoidStateType.Physics)
-		hum.PlatformStand = false
-		hum.Sit = false
-		hum.AutoRotate = true
+		local wasStuck = hum.PlatformStand or hum.Sit
+		if not wasStuck then
+			pcall(function()
+				if hum:GetState() == Enum.HumanoidStateType.Physics then
+					wasStuck = true
+				end
+			end)
+		end
+		pcall(function()
+			hum.PlatformStand = false
+			hum.Sit = false
+			hum.AutoRotate = true
+		end)
 		if forceGettingUp and wasStuck then
 			pcall(function()
 				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
@@ -729,8 +738,12 @@ local function walkToSandBlock(aboveSandCf)
 					local wp = waypoints[i]
 					if distanceTo(wp.Position, liveRoot) > 2.5 then
 						if wp.Action == Enum.PathWaypointAction.Jump then
-							local state = liveHum:GetState()
-							if state ~= Enum.HumanoidStateType.Jumping and state ~= Enum.HumanoidStateType.Freefall then
+							local isAirborne = false
+							pcall(function()
+								local state = liveHum:GetState()
+								isAirborne = (state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall)
+							end)
+							if not isAirborne then
 								liveHum.Jump = true
 							end
 						end
