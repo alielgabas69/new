@@ -48,7 +48,7 @@ local runtime = {
 	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
-	timerPauseActive = false,
+	timerPauseActive = false, pendingEquipScheduled = false,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
 	sandPartCache = nil, sandPartCacheAt = 0,
@@ -323,7 +323,7 @@ local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 		if stateKey == "autoDig" and nowEnabled then
 			runtime.digToolEquipRetryUntil = 0
 			if reEquipDigToolAfterRebirth then
-				task.spawn(function()
+				task.defer(function()
 					reEquipDigToolAfterRebirth(2.0)
 				end)
 			end
@@ -994,8 +994,77 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
+local SKIP_UPGRADE_ITEMS = {
+	["dynamite"] = true, ["c4"] = true, ["nuke"] = true, ["golden nuke"] = true,
+	["grenade"] = true, ["firework"] = true, ["super storage"] = true, ["super storage 2"] = true,
+	["super storage 3"] = true, ["superstorage"] = true, ["superstorage 2"] = true, ["superstorage 3"] = true,
+	["superstorge"] = true, ["superstorge 2"] = true, ["superstorge 3"] = true, ["dark pegasus"] = true,
+}
+
+local TOOL_CATALOG = {
+	{ name = "Spade", price = 100 }, { name = "Toy Shovel", price = 250 }, { name = "Small Shovel", price = 600 },
+	{ name = "Medium Shovel", price = 2100 }, { name = "Large Shovel", price = 8800 }, { name = "Big Scooper", price = 24000 },
+	{ name = "Rake", price = 40000 }, { name = "Vacuum", price = 65000 }, { name = "Dynamite", price = 185000 },
+	{ name = "Lollipop", price = 200000 }, { name = "Giant Shovel", price = 250000 }, { name = "Chisel", price = 300000 },
+	{ name = "Magical Message Bottle", price = 400000 }, { name = "Metal Detector", price = 500000 }, { name = "C4", price = 1500000 },
+	{ name = "Jack Hammer", price = 3000000 }, { name = "Golden Spoon", price = 10000000 }, { name = "Candy Hammer", price = 20000000 },
+	{ name = "Dual Scoops", price = 22000000 }, { name = "Pickaxe", price = 25000000 }, { name = "Golden Bucket", price = 30000000 },
+	{ name = "Drill", price = 45000000 }, { name = "Nuke", price = 100000000 }, { name = "Easter Basket", price = 250000000 },
+	{ name = "Golden Nuke", price = 300000000 }, { name = "Dual Drills", price = 500000000 }, { name = "Magnifying Glass", price = 1000000000 },
+	{ name = "Grenade", price = 1500000000 }, { name = "Golden Metal Detector", price = 3000000000 }, { name = "Claw Scooper", price = 4000000000 },
+	{ name = "Magical Map", price = 5000000000 }, { name = "Sword", price = 5000000000 }, { name = "Spiked Shovel", price = 6000000000 },
+	{ name = "Double Big Scooper", price = 20000000000 }, { name = "Firework", price = 80000000000 }, { name = "Hoover", price = 100000000000 },
+	{ name = "Golden Fork", price = 125000000000 }, { name = "Lawn Mower", price = 250000000000 }, { name = "Trident", price = 300000000000 },
+	{ name = "Lazer Gun", price = 500000000000 }, { name = "Great Sword", price = 650000000000 }, { name = "Alien Lazer Gun", price = 700000000000 },
+	{ name = "Police Baton", price = 800000000000 }, { name = "Flaming Axe", price = 1000000000000 },
+}
+
+local SHOVEL_RANK_BY_NAME = {}
+for _, item in ipairs(TOOL_CATALOG) do
+	local low = string.lower(item.name)
+	if not SKIP_UPGRADE_ITEMS[low] then
+		SHOVEL_RANK_BY_NAME[low] = item.price
+	end
+end
+
+local function getShovelScore(tool)
+	if not tool or not tool:IsA("Tool") then return -1 end
+	local low = string.lower(tool.Name)
+	if SKIP_UPGRADE_ITEMS[low] then return -1 end
+	local latest = runtime.latestBoughtItem and runtime.latestBoughtItem.Shovel
+	if latest and type(latest.name) == "string" and string.lower(latest.name) == low then
+		return math.max(tonumber(latest.price) or 0, SHOVEL_RANK_BY_NAME[low] or 0) + 1e15
+	end
+	local catalogPrice = SHOVEL_RANK_BY_NAME[low]
+	if catalogPrice then return catalogPrice end
+	if tool:FindFirstChild("RemoteClick", true) then return 1 end
+	return -1
+end
+
+local function pickBestOwnedDigTool(char, backpack)
+	local bestTool, bestScore = nil, -1
+	local function scanContainer(container)
+		if not container then return end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") then
+				local score = getShovelScore(item)
+				if score > bestScore then
+					bestScore, bestTool = score, item
+				end
+			end
+		end
+	end
+	scanContainer(char)
+	scanContainer(backpack)
+	return bestTool
+end
+
 local function hasDigToolEquipped(char)
 	if not char then return false end
+	local bestOwned = pickBestOwnedDigTool(char, player:FindFirstChildOfClass("Backpack"))
+	if bestOwned then
+		return bestOwned.Parent == char
+	end
 	for _, c in ipairs(char:GetChildren()) do
 		if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
 			return true
@@ -1073,6 +1142,9 @@ local function equipSlotOne(itemName)
 			end
 		end
 		if not tool then
+			tool = pickBestOwnedDigTool(char, backpack)
+		end
+		if not tool then
 			for _, c in ipairs(backpack:GetChildren()) do
 				if c:IsA("Tool") then tool = c; break end
 			end
@@ -1107,27 +1179,19 @@ reEquipDigToolAfterRebirth = function(maxWait)
 		end
 
 		if char and hum and backpack then
-			local candidate
-			for _, item in ipairs(backpack:GetChildren()) do
-				if item:IsA("Tool") and item:FindFirstChild("RemoteClick", true) then
-					candidate = item
-					break
-				end
-			end
-			if not candidate then
-				for _, item in ipairs(backpack:GetChildren()) do
-					if item:IsA("Tool") then
-						candidate = item
-						break
-					end
-				end
+			local candidate = pickBestOwnedDigTool(char, backpack)
+			if candidate and candidate.Parent == char then
+				return true
 			end
 
-			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.2 then
+			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
 				lastAttemptAt = os.clock()
-				pcall(function()
-					hum:EquipTool(candidate)
-				end)
+				task.wait(0.05)
+				if candidate.Parent == backpack and char.Parent then
+					pcall(function()
+						hum:EquipTool(candidate)
+					end)
+				end
 
 				local equipEnd = math.min(deadline, os.clock() + 0.6)
 				while runtime.active and os.clock() < equipEnd do
@@ -1148,24 +1212,38 @@ reEquipDigToolAfterRebirth = function(maxWait)
 	return false
 end
 
+local function scheduleBestShovelEquip(delaySeconds)
+	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+	if runtime.pendingEquipScheduled then return end
+	runtime.pendingEquipScheduled = true
+	task.defer(function()
+		task.wait(delaySeconds or 0.08)
+		runtime.pendingEquipScheduled = false
+		if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+		if not (runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig) then return end
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = player:FindFirstChildOfClass("Backpack")
+		if not char or not hum or not backpack then return end
+
+		local bestShovel = pickBestOwnedDigTool(char, backpack)
+		if bestShovel and bestShovel.Parent == backpack then
+			pcall(function() hum:EquipTool(bestShovel) end)
+			local latestShovel = runtime.latestBoughtItem.Shovel
+			if latestShovel and string.lower(bestShovel.Name) == string.lower(latestShovel.name) then
+				runtime.equippedLatestForCategory.Shovel = true
+			end
+			runtime.digCooldownUntil = 0
+		end
+	end)
+end
+
 local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
 		if runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig then
-			local latestShovel = runtime.latestBoughtItem.Shovel
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
-				return
-			end
-			local char = player.Character
-			if not (char and char:FindFirstChild(child.Name)) then
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				if hum then pcall(function() hum:EquipTool(child) end) end
-			end
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) then
-				runtime.equippedLatestForCategory.Shovel = true
-			end
-			runtime.digCooldownUntil = 0
+			scheduleBestShovelEquip(0.08)
 		end
 	end))
 end
@@ -1177,35 +1255,11 @@ end))
 
 trackConn(player.CharacterAdded:Connect(function()
 	if not runtime.active then return end
-	task.spawn(function()
+	task.defer(function()
+		task.wait(0.15)
 		reEquipDigToolAfterRebirth(5.0)
 	end)
 end))
-
-local SKIP_UPGRADE_ITEMS = {
-	["dynamite"] = true, ["c4"] = true, ["nuke"] = true, ["golden nuke"] = true,
-	["grenade"] = true, ["firework"] = true, ["super storage"] = true, ["super storage 2"] = true,
-	["super storage 3"] = true, ["superstorage"] = true, ["superstorage 2"] = true, ["superstorage 3"] = true,
-	["superstorge"] = true, ["superstorge 2"] = true, ["superstorge 3"] = true, ["dark pegasus"] = true,
-}
-
-local TOOL_CATALOG = {
-	{ name = "Spade", price = 100 }, { name = "Toy Shovel", price = 250 }, { name = "Small Shovel", price = 600 },
-	{ name = "Medium Shovel", price = 2100 }, { name = "Large Shovel", price = 8800 }, { name = "Big Scooper", price = 24000 },
-	{ name = "Rake", price = 40000 }, { name = "Vacuum", price = 65000 }, { name = "Dynamite", price = 185000 },
-	{ name = "Lollipop", price = 200000 }, { name = "Giant Shovel", price = 250000 }, { name = "Chisel", price = 300000 },
-	{ name = "Magical Message Bottle", price = 400000 }, { name = "Metal Detector", price = 500000 }, { name = "C4", price = 1500000 },
-	{ name = "Jack Hammer", price = 3000000 }, { name = "Golden Spoon", price = 10000000 }, { name = "Candy Hammer", price = 20000000 },
-	{ name = "Dual Scoops", price = 22000000 }, { name = "Pickaxe", price = 25000000 }, { name = "Golden Bucket", price = 30000000 },
-	{ name = "Drill", price = 45000000 }, { name = "Nuke", price = 100000000 }, { name = "Easter Basket", price = 250000000 },
-	{ name = "Golden Nuke", price = 300000000 }, { name = "Dual Drills", price = 500000000 }, { name = "Magnifying Glass", price = 1000000000 },
-	{ name = "Grenade", price = 1500000000 }, { name = "Golden Metal Detector", price = 3000000000 }, { name = "Claw Scooper", price = 4000000000 },
-	{ name = "Magical Map", price = 5000000000 }, { name = "Sword", price = 5000000000 }, { name = "Spiked Shovel", price = 6000000000 },
-	{ name = "Double Big Scooper", price = 20000000000 }, { name = "Firework", price = 80000000000 }, { name = "Hoover", price = 100000000000 },
-	{ name = "Golden Fork", price = 125000000000 }, { name = "Lawn Mower", price = 250000000000 }, { name = "Trident", price = 300000000000 },
-	{ name = "Lazer Gun", price = 500000000000 }, { name = "Great Sword", price = 650000000000 }, { name = "Alien Lazer Gun", price = 700000000000 },
-	{ name = "Police Baton", price = 800000000000 }, { name = "Flaming Axe", price = 1000000000000 },
-}
 
 local BACKPACK_CATALOG = {
 	{ name = "Small Bag", price = 150 }, { name = "Medium Bag", price = 375 }, { name = "Large Bag", price = 900 },
