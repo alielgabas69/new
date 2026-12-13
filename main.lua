@@ -36,6 +36,7 @@ local TARGET_CRATE_NAME = "Tier6Hat"
 local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
 local TIMER_WALK_DELAY_SECONDS = 10
 local ANTI_AFK_INTERVAL_SECONDS = 600
+local MAX_SAFE_ANIM_TRACKS = 48
 
 local runtime = {
 	phase = "initializing", active = true,
@@ -400,11 +401,31 @@ local function getRootPart()
 	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
+local function cleanupExcessAnimationTracks(hum, keepUnderCount)
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then return end
+	local targetLimit = tonumber(keepUnderCount) or MAX_SAFE_ANIM_TRACKS
+	pcall(function()
+		local tracks = animator:GetPlayingAnimationTracks()
+		if #tracks > targetLimit then
+			for i = 1, (#tracks - targetLimit) do
+				local tr = tracks[i]
+				if tr then
+					pcall(function() tr:Stop(0) end)
+					pcall(function() tr:Destroy() end)
+				end
+			end
+		end
+	end)
+end
+
 local function restoreNormalHumanoidState(char, root, hum, forceGettingUp)
 	if root then
 		pcall(function() root.Anchored = false end)
 	end
 	if hum then
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
 		local wasStuck = hum.PlatformStand or hum.Sit
 		if not wasStuck then
 			pcall(function()
@@ -1133,6 +1154,7 @@ local function equipSlotOne(itemName)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local backpack = player:FindFirstChildOfClass("Backpack")
 	if hum and backpack then
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
 		if itemName and char:FindFirstChild(itemName) then return true end
 		local tool = itemName and backpack:FindFirstChild(itemName)
 		if not tool and itemName then
@@ -1174,6 +1196,10 @@ reEquipDigToolAfterRebirth = function(maxWait)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
 
+		if hum then
+			cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
+		end
+
 		if hasDigToolEquipped(char) then
 			return true
 		end
@@ -1188,6 +1214,7 @@ reEquipDigToolAfterRebirth = function(maxWait)
 				lastAttemptAt = os.clock()
 				task.wait(0.05)
 				if candidate.Parent == backpack and char.Parent then
+					cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
 					pcall(function()
 						hum:EquipTool(candidate)
 					end)
@@ -1226,6 +1253,7 @@ local function scheduleBestShovelEquip(delaySeconds)
 		local backpack = player:FindFirstChildOfClass("Backpack")
 		if not char or not hum or not backpack then return end
 
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
 		local bestShovel = pickBestOwnedDigTool(char, backpack)
 		if bestShovel and bestShovel.Parent == backpack then
 			pcall(function() hum:EquipTool(bestShovel) end)
