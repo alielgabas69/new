@@ -33,8 +33,10 @@ end)()
 
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
-local TIMER_WALK_DELAY_SECONDS = 20
+local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
+local TIMER_WALK_DELAY_SECONDS = 10
 local ANTI_AFK_INTERVAL_SECONDS = 600
+local MAX_SAFE_ANIM_TRACKS = 48
 
 local runtime = {
 	phase = "initializing", active = true,
@@ -47,6 +49,7 @@ local runtime = {
 	sellCooldownUntil = 0, upgradeCooldownUntil = 0, digCooldownUntil = 0, digToolEquipRetryUntil = 0,
 	rebirthCooldownUntil = 0, buyCrateCooldownUntil = 0, openCrateCooldownUntil = 0,
 	timerReturnCooldownUntil = 0, timerTriggeredThisCycle = false, lastTimerSeconds = nil,
+	timerPauseActive = false, pendingEquipScheduled = false,
 	savedDigPosition = nil, savedDigCFrame = nil, lastKnownRebirthCost = nil,
 	ownedCache = {}, ownershipQueryCache = {}, skippedCache = {}, highestBoughtPrice = {},
 	sandPartCache = nil, sandPartCacheAt = 0,
@@ -85,7 +88,7 @@ local function cleanupConns()
 end
 
 local function performAntiAFK()
-	if not runtime.active or not runtime.antiAfk then return end
+	if not runtime.active or not runtime.antiAfk or runtime.timerPauseActive or runtime.phase == "timer_return" then return end
 	pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton2(Vector2.new(0, 0))
@@ -136,11 +139,13 @@ if backpackFullRemote and backpackFullRemote:IsA("RemoteEvent") then
 end
 
 pcall(function()
-	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" then
+	if typeof(hookmetamethod) == "function" and typeof(getnamecallmethod) == "function" and not _G.SandHubOpenCrateHooked then
+		_G.SandHubOpenCrateHooked = true
 		local oldNamecall
 		oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-			if runtime.active and getnamecallmethod() == "FireServer" and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
-				runtime.capturedOpenArgs = table.pack(...)
+			local cur = _G.SandHubRuntime
+			if cur and cur.active and getnamecallmethod() == "FireServer" and sendOpenCrateRemote and rawequal(self, sendOpenCrateRemote) then
+				cur.capturedOpenArgs = table.pack(...)
 			end
 			return oldNamecall(self, ...)
 		end)
@@ -224,7 +229,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v1.1"
+titleBar.Text = "SAND AUTO HUB working ?"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -286,6 +291,8 @@ local function anyToggleEnabled()
 		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
 end
 
+local reEquipDigToolAfterRebirth
+
 local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 34)
@@ -314,6 +321,14 @@ local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 		local nowEnabled = runtime[stateKey]
 		btn.Text = labelText .. (nowEnabled and ": ON" or ": OFF")
 		btn.BackgroundColor3 = nowEnabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
+		if stateKey == "autoDig" and nowEnabled then
+			runtime.digToolEquipRetryUntil = 0
+			if reEquipDigToolAfterRebirth then
+				task.defer(function()
+					reEquipDigToolAfterRebirth(2.0)
+				end)
+			end
+		end
 		if stateKey ~= "antiAfk" then
 			setStatus(anyToggleEnabled() and "Active" or "Idle")
 		end
@@ -364,6 +379,15 @@ createToggle("Auto Rebirth", 250, "autoRebirth", false)
 createToggle("Auto Buy Crate", 290, "autoBuyCrate", false)
 createToggle("Auto Open Crate", 330, "autoOpenCrate", false)
 
+trackConn(UserInputService.InputBegan:Connect(function(input)
+	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+	if input.KeyCode == Enum.KeyCode.LeftControl then
+		if screenGui and screenGui.Parent then
+			screenGui.Enabled = not screenGui.Enabled
+		end
+	end
+end))
+
 local isMinimized = false
 trackConn(minBtn.MouseButton1Click:Connect(function()
 	isMinimized = not isMinimized
@@ -372,15 +396,65 @@ trackConn(minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = isMinimized and "+" or "-"
 end))
 
+local function getRootPart()
+	local char = player.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function cleanupExcessAnimationTracks(hum, keepUnderCount)
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then return end
+	local targetLimit = tonumber(keepUnderCount) or MAX_SAFE_ANIM_TRACKS
+	pcall(function()
+		local tracks = animator:GetPlayingAnimationTracks()
+		if #tracks > targetLimit then
+			for i = 1, (#tracks - targetLimit) do
+				local tr = tracks[i]
+				if tr then
+					pcall(function() tr:Stop(0) end)
+					pcall(function() tr:Destroy() end)
+				end
+			end
+		end
+	end)
+end
+
+local function restoreNormalHumanoidState(char, root, hum, forceGettingUp)
+	if root then
+		pcall(function() root.Anchored = false end)
+	end
+	if hum then
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
+		local wasStuck = hum.PlatformStand or hum.Sit
+		if not wasStuck then
+			pcall(function()
+				if hum:GetState() == Enum.HumanoidStateType.Physics then
+					wasStuck = true
+				end
+			end)
+		end
+		pcall(function()
+			hum.PlatformStand = false
+			hum.Sit = false
+			hum.AutoRotate = true
+		end)
+		if forceGettingUp and wasStuck then
+			pcall(function()
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end
+	end
+end
+
 trackConn(closeBtn.MouseButton1Click:Connect(function()
 	runtime.active, runtime.antiAfk, runtime.autoSell, runtime.autoUpgrade, runtime.autoDig, runtime.autoRebirth, runtime.autoBuyCrate, runtime.autoOpenCrate =
 		false, false, false, false, false, false, false, false
 	cleanupConns()
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local root = getRootPart()
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if root then root.Anchored = false end
-	if hum then hum.PlatformStand = false end
+	restoreNormalHumanoidState(char, root, hum, true)
 	screenGui:Destroy()
 end))
 
@@ -402,11 +476,6 @@ do
 			dragging = false
 		end
 	end))
-end
-
-local function getRootPart()
-	local char = player.Character
-	return char and char:FindFirstChild("HumanoidRootPart")
 end
 
 local function zeroCharacterVelocities(char, root)
@@ -476,7 +545,7 @@ end
 local function resetUpgradeProgressIfRebirthed()
 	local cost = getRebirthCost()
 	if cost ~= nil then
-		if runtime.lastKnownRebirthCost ~= nil and cost > runtime.lastKnownRebirthCost then
+		if runtime.lastKnownRebirthCost ~= nil and cost ~= runtime.lastKnownRebirthCost then
 			resetUpgradeProgress()
 		end
 		runtime.lastKnownRebirthCost = cost
@@ -621,62 +690,172 @@ local function moveToCFrameSafe(cf, yLift)
 	local char, root = player.Character, getRootPart()
 	if not char or not root or not cf then return false end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then hum.PlatformStand = false; hum.Sit = false end
+	restoreNormalHumanoidState(char, root, hum, true)
 	local _, yRot = cf:ToEulerAnglesYXZ()
 	root.Anchored = true
 	zeroCharacterVelocities(char, root)
 	root.CFrame = CFrame.new(cf.Position + Vector3.new(0, yLift or 3.5, 0)) * CFrame.Angles(0, yRot, 0)
 	task.wait(0.06)
 	zeroCharacterVelocities(char, root)
-	root.Anchored = false
-	if hum then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
+	restoreNormalHumanoidState(char, root, hum, false)
 	task.wait(0.03)
 	zeroCharacterVelocities(char, root)
 	return true
 end
 
-local function walkToSandBlock(aboveSandCf)
-	local char, root = player.Character, getRootPart()
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not char or not root or not hum or not aboveSandCf then return false end
-	hum.PlatformStand = false; hum.Sit = false; root.Anchored = false
+local function getSandBlockParts()
+	local now = os.clock()
+	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
+		local valid = {}
+		for _, part in ipairs(runtime.sandPartCache) do
+			if part and part.Parent and part:IsA("BasePart") then
+				table.insert(valid, part)
+			end
+		end
+		runtime.sandPartCache = valid
+		if #valid > 0 then return valid end
+	end
 
-	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
-	local horizDist = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
-	if horizDist <= 4.0 then return true end
+	local parts = {}
+	local seen = {}
+	local function addPart(p)
+		if p and p:IsA("BasePart") and p.Parent and not seen[p] then
+			seen[p] = true
+			table.insert(parts, p)
+		end
+	end
 
-	setStatus("Walking to nearest SandBlock...")
-	local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
-	local ok = pcall(function() path:ComputeAsync(root.Position, standGoal) end)
-	if ok and path.Status == Enum.PathStatus.Success then
-		for i, wp in ipairs(path:GetWaypoints()) do
-			if i >= 2 and runtime.active then
-				local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-				if not curRoot or not curHum then break end
-				if wp.Action == Enum.PathWaypointAction.Jump then curHum.Jump = true end
-				curHum:MoveTo(wp.Position)
-				local wpEnd = os.clock() + 2.5
-				while runtime.active and os.clock() < wpEnd do
-					local rNow = getRootPart()
-					if not rNow or (Vector3.new(wp.Position.X, 0, wp.Position.Z) - Vector3.new(rNow.Position.X, 0, rNow.Position.Z)).Magnitude <= 3.5 then break end
-					task.wait(0.08)
+	local folder = workspace:FindFirstChild("SandBlocks")
+	if folder then
+		for _, d in ipairs(folder:GetDescendants()) do
+			addPart(d)
+		end
+	end
+
+	if #parts == 0 then
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("BasePart") then
+				local lowName = string.lower(d.Name)
+				local parentLow = d.Parent and string.lower(d.Parent.Name) or ""
+				if d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
+					or string.find(lowName, "sand", 1, true)
+					or string.find(parentLow, "sand", 1, true) then
+					addPart(d)
 				end
 			end
 		end
 	end
 
-	local walkEnd = os.clock() + 12.0
-	while runtime.active and os.clock() < walkEnd do
-		local curRoot, curHum = getRootPart(), char:FindFirstChildOfClass("Humanoid")
-		if not curRoot or not curHum then break end
-		local rem = (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(curRoot.Position.X, 0, curRoot.Position.Z)).Magnitude
-		if rem <= 4.0 then return true end
-		curHum:MoveTo(standGoal)
-		task.wait(0.12)
+	runtime.sandPartCache = parts
+	runtime.sandPartCacheAt = now
+	return parts
+end
+
+local function findAboveNearestSandBlock(currentPos)
+	if not currentPos then return nil end
+	local parts = getSandBlockParts()
+	local nearest, bestDist = nil, math.huge
+	for _, p in ipairs(parts) do
+		if p and p.Parent and p:IsA("BasePart") then
+			local center = p.Position
+			local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
+			if dist < bestDist then
+				bestDist, nearest = dist, p
+			end
+		end
+	end
+	if not nearest then return nil end
+	local c = nearest.Position
+	local topY = c.Y + (nearest.Size.Y * 0.5)
+	return CFrame.new(c.X, topY, c.Z)
+end
+
+local function walkToSandBlock(aboveSandCf)
+	if not aboveSandCf then return false end
+
+	local standGoal = Vector3.new(aboveSandCf.Position.X, aboveSandCf.Position.Y + 2.0, aboveSandCf.Position.Z)
+	local function getLiveCharacter()
+		local char = player.Character
+		local root = getRootPart()
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not root or not hum or hum.Health <= 0 then return nil, nil, nil end
+		restoreNormalHumanoidState(char, root, hum, false)
+		return char, root, hum
+	end
+	local function distanceTo(goal, root)
+		return (Vector3.new(goal.X, 0, goal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
+	end
+	local function moveAndWait(goal, timeout, arriveRadius)
+		local radius = arriveRadius or 1.5
+		local _, root, hum = getLiveCharacter()
+		if not root or not hum then return false end
+		hum:MoveTo(goal)
+		local deadline = os.clock() + timeout
+		while runtime.active and runtime.phase == "timer_return" and os.clock() < deadline do
+			local _, currentRoot, currentHum = getLiveCharacter()
+			if not currentRoot or not currentHum then return false end
+			currentHum:MoveTo(goal)
+			if distanceTo(goal, currentRoot) <= radius then return true end
+			task.wait(0.1)
+		end
+		local _, finalRoot = getLiveCharacter()
+		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= math.max(radius + 0.5, 2.0)
 	end
 
-	local finalRoot = getRootPart()
-	return finalRoot and (Vector3.new(standGoal.X, 0, standGoal.Z) - Vector3.new(finalRoot.Position.X, 0, finalRoot.Position.Z)).Magnitude <= 6.0
+	local char, root, hum = getLiveCharacter()
+	if not root then return false end
+	if distanceTo(standGoal, root) <= 1.5 then
+		restoreNormalHumanoidState(char, root, hum, false)
+		return true
+	end
+	setStatus("Walking to center of nearest SandBlock...")
+
+	local reached = false
+	for attempt = 1, 3 do
+		if not runtime.active or runtime.phase ~= "timer_return" then break end
+		local _, currentRoot = getLiveCharacter()
+		if not currentRoot then
+			task.wait(0.25)
+		else
+			local path = PathfindingService:CreatePath({ AgentRadius = 1.5, AgentHeight = 4.5, AgentCanJump = true })
+			local pathOk = pcall(function() path:ComputeAsync(currentRoot.Position, standGoal) end)
+			if pathOk and path.Status == Enum.PathStatus.Success then
+				local waypoints = path:GetWaypoints()
+				for i = 2, #waypoints do
+					if not runtime.active or runtime.phase ~= "timer_return" then break end
+					local _, liveRoot, liveHum = getLiveCharacter()
+					if not liveRoot or not liveHum then break end
+					local wp = waypoints[i]
+					if distanceTo(wp.Position, liveRoot) > 1.5 then
+						if wp.Action == Enum.PathWaypointAction.Jump then
+							local isAirborne = false
+							pcall(function()
+								local state = liveHum:GetState()
+								isAirborne = (state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall)
+							end)
+							if not isAirborne then
+								liveHum.Jump = true
+							end
+						end
+						local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
+						if not moveAndWait(wp.Position, timeout, 1.5) then break end
+					end
+				end
+			end
+
+			local _, afterPathRoot = getLiveCharacter()
+			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 6, 8, 18)
+			if moveAndWait(standGoal, directTimeout, 1.5) then
+				reached = true
+				break
+			end
+		end
+		task.wait(0.35)
+	end
+
+	local doneChar, doneRoot, doneHum = getLiveCharacter()
+	restoreNormalHumanoidState(doneChar, doneRoot, doneHum, false)
+	return reached or (doneRoot ~= nil and distanceTo(standGoal, doneRoot) <= 2.2)
 end
 
 local function findNearestSellHut(originPos)
@@ -743,59 +922,18 @@ local function readCurrentTimerSeconds()
 	return best
 end
 
-local function getSandBlockParts()
-	local now = os.clock()
-	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
-		local valid = {}
-		for _, part in ipairs(runtime.sandPartCache) do
-			if part and part.Parent and part:IsA("BasePart") then
-				table.insert(valid, part)
-			end
-		end
-		runtime.sandPartCache = valid
-		return valid
-	end
-
-	local parts = {}
-	local folder = workspace:FindFirstChild("SandBlocks")
-	if folder then
-		for _, d in ipairs(folder:GetDescendants()) do
-			if d:IsA("BasePart") then table.insert(parts, d) end
-		end
-	end
-	if #parts == 0 then
-		for _, d in ipairs(workspace:GetDescendants()) do
-			if d:IsA("BasePart") and d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-				table.insert(parts, d)
-			end
-		end
-	end
-	runtime.sandPartCache = parts
-	runtime.sandPartCacheAt = now
-	return parts
-end
-
-local function findAboveNearestSandBlock(currentPos)
-	if not currentPos then return nil end
-	local parts = getSandBlockParts()
-	local nearest, bestDist = nil, math.huge
-	for _, p in ipairs(parts) do
-		if p and p.Parent then
-			local dist = (p.Position - currentPos).Magnitude
-			if dist < bestDist then bestDist, nearest = dist, p end
-		end
-	end
-	if not nearest then return nil end
-	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
-end
-
 local function runBackgroundTimerReturn()
 	local now = os.clock()
 	local secs = readCurrentTimerSeconds()
 	if secs ~= nil and secs > 0 then
 		runtime.lastTimerSeconds = secs
 		runtime.timerTriggeredThisCycle = false
-		if runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
+		if secs <= TIMER_PAUSE_BEFORE_ZERO_SECONDS and not runtime.timerPauseActive then
+			local r = getRootPart()
+			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
+			runtime.timerPauseActive = true
+			setStatus("Timer ending - automation paused")
+		elseif not runtime.timerPauseActive and runtime.phase ~= "timer_return" and runtime.phase ~= "sell" then
 			local r = getRootPart()
 			if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
 		end
@@ -807,28 +945,40 @@ local function runBackgroundTimerReturn()
 		runtime.timerTriggeredThisCycle = true
 		runtime.timerReturnCooldownUntil = now + TIMER_WALK_DELAY_SECONDS + 4.0
 		runtime.lastTimerSeconds = nil
-		local prevPhase = runtime.phase
+		runtime.timerPauseActive = true
 		runtime.phase = "timer_return"
 
 		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
 		while runtime.active and os.clock() < waitEnd do
-			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand walk...")
-			task.wait(0.25)
+			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s after teleport before sand walk...")
+			task.wait(0.1)
 		end
 
+		local characterReadyEnd = os.clock() + 8.0
+		while runtime.active and os.clock() < characterReadyEnd do
+			local char = player.Character
+			local root = getRootPart()
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if root and hum and hum.Health > 0 then break end
+			task.wait(0.2)
+		end
+
+		runtime.sandPartCache = nil
 		local aboveSandCf
-		local searchEnd = os.clock() + 10.0
+		local searchEnd = os.clock() + 12.0
 		while runtime.active and os.clock() < searchEnd do
 			local r = getRootPart()
-			aboveSandCf = findAboveNearestSandBlock(runtime.savedDigPosition or (r and r.Position))
-			if aboveSandCf then break end
+			if r then
+				aboveSandCf = findAboveNearestSandBlock(r.Position)
+				if aboveSandCf then break end
+			end
 			task.wait(0.25)
 		end
 
 		if runtime.active and aboveSandCf then
 			if walkToSandBlock(aboveSandCf) then
 				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Walked to nearest SandBlock")
+				setStatus("Walked above center of nearest SandBlock")
 			else
 				setStatus("Could not reach SandBlock")
 			end
@@ -836,7 +986,8 @@ local function runBackgroundTimerReturn()
 			setStatus("No SandBlocks part found")
 		end
 
-		runtime.phase = (prevPhase == "timer_return") and "idle" or prevPhase
+		runtime.timerPauseActive = false
+		runtime.phase = "idle"
 	elseif secs == nil or secs > 0 then
 		runtime.timerTriggeredThisCycle = false
 	end
@@ -882,10 +1033,77 @@ local function performAutoSell()
 	return true, "Sold & returned"
 end
 
-local reEquipDigToolAfterRebirth
+local SKIP_UPGRADE_ITEMS = {
+	["dynamite"] = true, ["c4"] = true, ["nuke"] = true, ["golden nuke"] = true,
+	["grenade"] = true, ["firework"] = true, ["super storage"] = true, ["super storage 2"] = true,
+	["super storage 3"] = true, ["superstorage"] = true, ["superstorage 2"] = true, ["superstorage 3"] = true,
+	["superstorge"] = true, ["superstorge 2"] = true, ["superstorge 3"] = true, ["dark pegasus"] = true,
+}
+
+local TOOL_CATALOG = {
+	{ name = "Spade", price = 100 }, { name = "Toy Shovel", price = 250 }, { name = "Small Shovel", price = 600 },
+	{ name = "Medium Shovel", price = 2100 }, { name = "Large Shovel", price = 8800 }, { name = "Big Scooper", price = 24000 },
+	{ name = "Rake", price = 40000 }, { name = "Vacuum", price = 65000 }, { name = "Dynamite", price = 185000 },
+	{ name = "Lollipop", price = 200000 }, { name = "Giant Shovel", price = 250000 }, { name = "Chisel", price = 300000 },
+	{ name = "Magical Message Bottle", price = 400000 }, { name = "Metal Detector", price = 500000 }, { name = "C4", price = 1500000 },
+	{ name = "Jack Hammer", price = 3000000 }, { name = "Golden Spoon", price = 10000000 }, { name = "Candy Hammer", price = 20000000 },
+	{ name = "Dual Scoops", price = 22000000 }, { name = "Pickaxe", price = 25000000 }, { name = "Golden Bucket", price = 30000000 },
+	{ name = "Drill", price = 45000000 }, { name = "Nuke", price = 100000000 }, { name = "Easter Basket", price = 250000000 },
+	{ name = "Golden Nuke", price = 300000000 }, { name = "Dual Drills", price = 500000000 }, { name = "Magnifying Glass", price = 1000000000 },
+	{ name = "Grenade", price = 1500000000 }, { name = "Golden Metal Detector", price = 3000000000 }, { name = "Claw Scooper", price = 4000000000 },
+	{ name = "Magical Map", price = 5000000000 }, { name = "Sword", price = 5000000000 }, { name = "Spiked Shovel", price = 6000000000 },
+	{ name = "Double Big Scooper", price = 20000000000 }, { name = "Firework", price = 80000000000 }, { name = "Hoover", price = 100000000000 },
+	{ name = "Golden Fork", price = 125000000000 }, { name = "Lawn Mower", price = 250000000000 }, { name = "Trident", price = 300000000000 },
+	{ name = "Lazer Gun", price = 500000000000 }, { name = "Great Sword", price = 650000000000 }, { name = "Alien Lazer Gun", price = 700000000000 },
+	{ name = "Police Baton", price = 800000000000 }, { name = "Flaming Axe", price = 1000000000000 },
+}
+
+local SHOVEL_RANK_BY_NAME = {}
+for _, item in ipairs(TOOL_CATALOG) do
+	local low = string.lower(item.name)
+	if not SKIP_UPGRADE_ITEMS[low] then
+		SHOVEL_RANK_BY_NAME[low] = item.price
+	end
+end
+
+local function getShovelScore(tool)
+	if not tool or not tool:IsA("Tool") then return -1 end
+	local low = string.lower(tool.Name)
+	if SKIP_UPGRADE_ITEMS[low] then return -1 end
+	local latest = runtime.latestBoughtItem and runtime.latestBoughtItem.Shovel
+	if latest and type(latest.name) == "string" and string.lower(latest.name) == low then
+		return math.max(tonumber(latest.price) or 0, SHOVEL_RANK_BY_NAME[low] or 0) + 1e15
+	end
+	local catalogPrice = SHOVEL_RANK_BY_NAME[low]
+	if catalogPrice then return catalogPrice end
+	if tool:FindFirstChild("RemoteClick", true) then return 1 end
+	return -1
+end
+
+local function pickBestOwnedDigTool(char, backpack)
+	local bestTool, bestScore = nil, -1
+	local function scanContainer(container)
+		if not container then return end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") then
+				local score = getShovelScore(item)
+				if score > bestScore then
+					bestScore, bestTool = score, item
+				end
+			end
+		end
+	end
+	scanContainer(char)
+	scanContainer(backpack)
+	return bestTool
+end
 
 local function hasDigToolEquipped(char)
 	if not char then return false end
+	local bestOwned = pickBestOwnedDigTool(char, player:FindFirstChildOfClass("Backpack"))
+	if bestOwned then
+		return bestOwned.Parent == char
+	end
 	for _, c in ipairs(char:GetChildren()) do
 		if c:IsA("Tool") and c:FindFirstChild("RemoteClick", true) then
 			return true
@@ -910,7 +1128,7 @@ local function performAutoDig()
 	end
 	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
 		runtime.digToolEquipRetryUntil = os.clock() + 1.0
-		reEquipDigToolAfterRebirth(5.0)
+		reEquipDigToolAfterRebirth(2.0)
 		char = player.Character
 		root = getRootPart()
 		if not char or not root then return false, "No character" end
@@ -954,6 +1172,7 @@ local function equipSlotOne(itemName)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local backpack = player:FindFirstChildOfClass("Backpack")
 	if hum and backpack then
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
 		if itemName and char:FindFirstChild(itemName) then return true end
 		local tool = itemName and backpack:FindFirstChild(itemName)
 		if not tool and itemName then
@@ -961,6 +1180,9 @@ local function equipSlotOne(itemName)
 			for _, c in ipairs(backpack:GetChildren()) do
 				if c:IsA("Tool") and string.lower(c.Name) == tl then tool = c; break end
 			end
+		end
+		if not tool then
+			tool = pickBestOwnedDigTool(char, backpack)
 		end
 		if not tool then
 			for _, c in ipairs(backpack:GetChildren()) do
@@ -984,7 +1206,7 @@ local function equipSlotOne(itemName)
 end
 
 reEquipDigToolAfterRebirth = function(maxWait)
-	local deadline = os.clock() + (tonumber(maxWait) or 12.0)
+	local deadline = os.clock() + (tonumber(maxWait) or 5.0)
 	local lastAttemptAt = 0
 
 	while runtime.active and os.clock() < deadline do
@@ -992,34 +1214,31 @@ reEquipDigToolAfterRebirth = function(maxWait)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
 
+		if hum then
+			cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
+		end
+
 		if hasDigToolEquipped(char) then
 			return true
 		end
 
 		if char and hum and backpack then
-			local candidate
-			for _, item in ipairs(backpack:GetChildren()) do
-				if item:IsA("Tool") and item:FindFirstChild("RemoteClick", true) then
-					candidate = item
-					break
-				end
-			end
-			if not candidate then
-				for _, item in ipairs(backpack:GetChildren()) do
-					if item:IsA("Tool") then
-						candidate = item
-						break
-					end
-				end
+			local candidate = pickBestOwnedDigTool(char, backpack)
+			if candidate and candidate.Parent == char then
+				return true
 			end
 
-			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.2 then
+			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
 				lastAttemptAt = os.clock()
-				pcall(function()
-					hum:EquipTool(candidate)
-				end)
+				task.wait(0.05)
+				if candidate.Parent == backpack and char.Parent then
+					cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
+					pcall(function()
+						hum:EquipTool(candidate)
+					end)
+				end
 
-				local equipEnd = math.min(deadline, os.clock() + 1.0)
+				local equipEnd = math.min(deadline, os.clock() + 0.6)
 				while runtime.active and os.clock() < equipEnd do
 					local currentChar = player.Character
 					if currentChar and candidate.Parent == currentChar then
@@ -1038,24 +1257,39 @@ reEquipDigToolAfterRebirth = function(maxWait)
 	return false
 end
 
+local function scheduleBestShovelEquip(delaySeconds)
+	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+	if runtime.pendingEquipScheduled then return end
+	runtime.pendingEquipScheduled = true
+	task.defer(function()
+		task.wait(delaySeconds or 0.08)
+		runtime.pendingEquipScheduled = false
+		if not runtime.active or _G.SandHubRuntime ~= runtime then return end
+		if not (runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig) then return end
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local backpack = player:FindFirstChildOfClass("Backpack")
+		if not char or not hum or not backpack then return end
+
+		cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
+		local bestShovel = pickBestOwnedDigTool(char, backpack)
+		if bestShovel and bestShovel.Parent == backpack then
+			pcall(function() hum:EquipTool(bestShovel) end)
+			local latestShovel = runtime.latestBoughtItem.Shovel
+			if latestShovel and string.lower(bestShovel.Name) == string.lower(latestShovel.name) then
+				runtime.equippedLatestForCategory.Shovel = true
+			end
+			runtime.digCooldownUntil = 0
+		end
+	end)
+end
+
 local function hookBackpackInstantEquip(backpack)
 	if not backpack or not backpack:IsA("Backpack") then return end
 	trackConn(backpack.ChildAdded:Connect(function(child)
 		if not runtime.active or not child:IsA("Tool") then return end
 		if runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig then
-			local latestShovel = runtime.latestBoughtItem.Shovel
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) and runtime.equippedLatestForCategory.Shovel then
-				return
-			end
-			local char = player.Character
-			if not (char and char:FindFirstChild(child.Name)) then
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				if hum then pcall(function() hum:EquipTool(child) end) end
-			end
-			if latestShovel and string.lower(child.Name) == string.lower(latestShovel.name) then
-				runtime.equippedLatestForCategory.Shovel = true
-			end
-			runtime.digCooldownUntil = 0
+			scheduleBestShovelEquip(0.08)
 		end
 	end))
 end
@@ -1067,35 +1301,11 @@ end))
 
 trackConn(player.CharacterAdded:Connect(function()
 	if not runtime.active then return end
-	task.spawn(function()
-		reEquipDigToolAfterRebirth(10.0)
+	task.defer(function()
+		task.wait(0.15)
+		reEquipDigToolAfterRebirth(5.0)
 	end)
 end))
-
-local SKIP_UPGRADE_ITEMS = {
-	["dynamite"] = true, ["c4"] = true, ["nuke"] = true, ["golden nuke"] = true,
-	["grenade"] = true, ["firework"] = true, ["super storage"] = true, ["super storage 2"] = true,
-	["super storage 3"] = true, ["superstorage"] = true, ["superstorage 2"] = true, ["superstorage 3"] = true,
-	["superstorge"] = true, ["superstorge 2"] = true, ["superstorge 3"] = true, ["dark pegasus"] = true,
-}
-
-local TOOL_CATALOG = {
-	{ name = "Spade", price = 100 }, { name = "Toy Shovel", price = 250 }, { name = "Small Shovel", price = 600 },
-	{ name = "Medium Shovel", price = 2100 }, { name = "Large Shovel", price = 8800 }, { name = "Big Scooper", price = 24000 },
-	{ name = "Rake", price = 40000 }, { name = "Vacuum", price = 65000 }, { name = "Dynamite", price = 185000 },
-	{ name = "Lollipop", price = 200000 }, { name = "Giant Shovel", price = 250000 }, { name = "Chisel", price = 300000 },
-	{ name = "Magical Message Bottle", price = 400000 }, { name = "Metal Detector", price = 500000 }, { name = "C4", price = 1500000 },
-	{ name = "Jack Hammer", price = 3000000 }, { name = "Golden Spoon", price = 10000000 }, { name = "Candy Hammer", price = 20000000 },
-	{ name = "Dual Scoops", price = 22000000 }, { name = "Pickaxe", price = 25000000 }, { name = "Golden Bucket", price = 30000000 },
-	{ name = "Drill", price = 45000000 }, { name = "Nuke", price = 100000000 }, { name = "Easter Basket", price = 250000000 },
-	{ name = "Golden Nuke", price = 300000000 }, { name = "Dual Drills", price = 500000000 }, { name = "Magnifying Glass", price = 1000000000 },
-	{ name = "Grenade", price = 1500000000 }, { name = "Golden Metal Detector", price = 3000000000 }, { name = "Claw Scooper", price = 4000000000 },
-	{ name = "Magical Map", price = 5000000000 }, { name = "Sword", price = 5000000000 }, { name = "Spiked Shovel", price = 6000000000 },
-	{ name = "Double Big Scooper", price = 20000000000 }, { name = "Firework", price = 80000000000 }, { name = "Hoover", price = 100000000000 },
-	{ name = "Golden Fork", price = 125000000000 }, { name = "Lawn Mower", price = 250000000000 }, { name = "Trident", price = 300000000000 },
-	{ name = "Lazer Gun", price = 500000000000 }, { name = "Great Sword", price = 650000000000 }, { name = "Alien Lazer Gun", price = 700000000000 },
-	{ name = "Police Baton", price = 800000000000 }, { name = "Flaming Axe", price = 1000000000000 },
-}
 
 local BACKPACK_CATALOG = {
 	{ name = "Small Bag", price = 150 }, { name = "Medium Bag", price = 375 }, { name = "Large Bag", price = 900 },
@@ -1350,7 +1560,7 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local equipped = reEquipDigToolAfterRebirth(12.0)
+			local equipped = reEquipDigToolAfterRebirth(5.0)
 			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 0.5)
 			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
@@ -1370,7 +1580,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Always-on background watcher for 0:00 timer, 20s wait, & nearest SandBlocks walk
+-- Timer watcher: pause 5 seconds before 0:00, wait 10 seconds after 0:00, then walk above nearest SandBlock
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
@@ -1383,12 +1593,12 @@ end)
 -- 1. Dedicated priority loop: Auto Dig
 task.spawn(function()
 	while runtime.active and _G.SandHubRuntime == runtime and screenGui.Parent do
-		if runtime.autoDig and not runtime.busy then
+		if runtime.autoDig and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
 				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
 					runtime.digToolEquipRetryUntil = now + 0.75
-					reEquipDigToolAfterRebirth(3.0)
+					reEquipDigToolAfterRebirth(2.0)
 				end
 				local dug, digErr = performAutoDig()
 				if dug then
@@ -1419,7 +1629,7 @@ task.spawn(function()
 			if not getRootPart() then setStatus("Waiting for character..."); return end
 			resetUpgradeProgressIfRebirthed()
 
-			if runtime.autoRebirth and not runtime.busy and now >= runtime.rebirthCooldownUntil then
+			if runtime.autoRebirth and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.rebirthCooldownUntil then
 				local coins, needed = getPlayerCoins(), getRebirthCost()
 				if coins ~= nil and needed ~= nil and coins >= needed then
 					runLockedPhase("rebirth", function() return tryRebirth(coins) end, function(rb) runtime.rebirthCooldownUntil = rb and 0 or (os.clock() + 0.15) end)
@@ -1430,22 +1640,22 @@ task.spawn(function()
 				end
 			end
 
-			if runtime.autoSell and not runtime.busy and now >= runtime.sellCooldownUntil and isBackpackFull() then
+			if runtime.autoSell and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.sellCooldownUntil and isBackpackFull() then
 				runLockedPhase("sell", performAutoSell, function() runtime.sellCooldownUntil = os.clock() + 0.4 end)
 				return
 			end
 
-			if runtime.autoUpgrade and not runtime.busy and now >= runtime.upgradeCooldownUntil then
+			if runtime.autoUpgrade and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.upgradeCooldownUntil then
 				runLockedPhase("upgrade", tryUpgradeSmart, function(up) runtime.upgradeCooldownUntil = os.clock() + (up and 0.2 or 0.5) end)
 			end
 
-			if runtime.autoBuyCrate and not runtime.busy and now >= runtime.buyCrateCooldownUntil then
+			if runtime.autoBuyCrate and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.buyCrateCooldownUntil then
 				runLockedPhase("buy_crate", performAutoBuyCrate, function(b) runtime.buyCrateCooldownUntil = os.clock() + (b and 0.35 or 1.0) end)
-			elseif runtime.autoBuyCrate and not runtime.busy and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
+			elseif runtime.autoBuyCrate and not runtime.busy and not runtime.timerPauseActive and runtime.lastBuyCrateStatus and runtime.phase == "idle" then
 				setStatus(runtime.lastBuyCrateStatus)
 			end
 
-			if runtime.autoOpenCrate and not runtime.busy and now >= runtime.openCrateCooldownUntil then
+			if runtime.autoOpenCrate and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" and now >= runtime.openCrateCooldownUntil then
 				runLockedPhase("open_crate", performAutoOpenCrate, function(o) runtime.openCrateCooldownUntil = os.clock() + (o and 0.35 or 1.0) end)
 			end
 
