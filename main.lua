@@ -34,7 +34,9 @@ end)()
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
 local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
-local TIMER_WALK_DELAY_SECONDS = 10
+local TIMER_WALK_DELAY_SECONDS = 5
+local TIMER_TELEPORT_DETECT_DISTANCE = 40
+local TIMER_TELEPORT_WAIT_TIMEOUT = 30
 local ANTI_AFK_INTERVAL_SECONDS = 600
 local MAX_SAFE_ANIM_TRACKS = 48
 
@@ -229,7 +231,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB working ?"
+titleBar.Text = "SAND AUTO HUB v0"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -291,8 +293,6 @@ local function anyToggleEnabled()
 		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
 end
 
-local reEquipDigToolAfterRebirth
-
 local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 34)
@@ -323,11 +323,6 @@ local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 		btn.BackgroundColor3 = nowEnabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
 		if stateKey == "autoDig" and nowEnabled then
 			runtime.digToolEquipRetryUntil = 0
-			if reEquipDigToolAfterRebirth then
-				task.defer(function()
-					reEquipDigToolAfterRebirth(2.0)
-				end)
-			end
 		end
 		if stateKey ~= "antiAfk" then
 			setStatus(anyToggleEnabled() and "Active" or "Idle")
@@ -751,6 +746,9 @@ local function getSandBlockParts()
 	return parts
 end
 
+local MAX_SAND_SEARCH_RADIUS = 100
+local MAX_SAND_VERTICAL_DIFFERENCE = 60
+
 local function findAboveNearestSandBlock(currentPos)
 	if not currentPos then return nil end
 	local parts = getSandBlockParts()
@@ -758,9 +756,12 @@ local function findAboveNearestSandBlock(currentPos)
 	for _, p in ipairs(parts) do
 		if p and p.Parent and p:IsA("BasePart") then
 			local center = p.Position
-			local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
-			if dist < bestDist then
-				bestDist, nearest = dist, p
+			local verticalDist = math.abs(center.Y - currentPos.Y)
+			if verticalDist <= MAX_SAND_VERTICAL_DIFFERENCE then
+				local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
+				if dist <= MAX_SAND_SEARCH_RADIUS and dist < bestDist then
+					bestDist, nearest = dist, p
+				end
 			end
 		end
 	end
@@ -948,31 +949,59 @@ local function runBackgroundTimerReturn()
 		runtime.timerPauseActive = true
 		runtime.phase = "timer_return"
 
-		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
-		while runtime.active and os.clock() < waitEnd do
-			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s after teleport before sand walk...")
+		-- Confirm that the game has moved the character out of the digging area.
+		-- A respawn also counts as a confirmed teleport.
+		local preTeleportPosition = runtime.savedDigPosition
+		local preTeleportCharacter = player.Character
+		local teleportDetected = false
+		local teleportWaitEnd = os.clock() + TIMER_TELEPORT_WAIT_TIMEOUT
+		while runtime.active and os.clock() < teleportWaitEnd do
+			local root = getRootPart()
+			local characterChanged = player.Character ~= nil and player.Character ~= preTeleportCharacter
+			local movedOut = root and preTeleportPosition
+				and (root.Position - preTeleportPosition).Magnitude >= TIMER_TELEPORT_DETECT_DISTANCE
+			if root and (characterChanged or movedOut) then
+				teleportDetected = true
+				break
+			end
+			setStatus("0:00 - waiting for game teleport...")
 			task.wait(0.1)
 		end
 
-		local characterReadyEnd = os.clock() + 8.0
-		while runtime.active and os.clock() < characterReadyEnd do
-			local char = player.Character
-			local root = getRootPart()
-			local hum = char and char:FindFirstChildOfClass("Humanoid")
-			if root and hum and hum.Health > 0 then break end
-			task.wait(0.2)
-		end
-
-		runtime.sandPartCache = nil
 		local aboveSandCf
-		local searchEnd = os.clock() + 12.0
-		while runtime.active and os.clock() < searchEnd do
-			local r = getRootPart()
-			if r then
-				aboveSandCf = findAboveNearestSandBlock(r.Position)
-				if aboveSandCf then break end
+		if runtime.active and teleportDetected then
+			-- The five-second delay begins only after teleport confirmation.
+			local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+			while runtime.active and os.clock() < waitEnd do
+				setStatus("Teleport detected - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s...")
+				task.wait(0.1)
 			end
-			task.wait(0.25)
+
+			local characterReadyEnd = os.clock() + 8.0
+			while runtime.active and os.clock() < characterReadyEnd do
+				local char = player.Character
+				local root = getRootPart()
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				if root and hum and hum.Health > 0 then break end
+				task.wait(0.2)
+			end
+
+			-- Capture the post-teleport position after the five-second wait.
+			local postTeleportRoot = getRootPart()
+			local postTeleportPosition = postTeleportRoot and postTeleportRoot.Position
+			if postTeleportPosition then
+				runtime.sandPartCache = nil
+				local searchEnd = os.clock() + 12.0
+				while runtime.active and os.clock() < searchEnd do
+					aboveSandCf = findAboveNearestSandBlock(postTeleportPosition)
+					if aboveSandCf then break end
+					task.wait(0.25)
+				end
+			else
+				setStatus("Teleport detected, but character position is unavailable")
+			end
+		elseif runtime.active then
+			setStatus("Teleport not detected - sand walk cancelled")
 		end
 
 		if runtime.active and aboveSandCf then
@@ -982,7 +1011,7 @@ local function runBackgroundTimerReturn()
 			else
 				setStatus("Could not reach SandBlock")
 			end
-		elseif runtime.active then
+		elseif runtime.active and teleportDetected then
 			setStatus("No SandBlocks part found")
 		end
 
@@ -1126,19 +1155,6 @@ local function performAutoDig()
 			if remoteClick then break end
 		end
 	end
-	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
-		runtime.digToolEquipRetryUntil = os.clock() + 1.0
-		reEquipDigToolAfterRebirth(2.0)
-		char = player.Character
-		root = getRootPart()
-		if not char or not root then return false, "No character" end
-		for _, c in ipairs(char:GetChildren()) do
-			if c:IsA("Tool") then
-				remoteClick = c:FindFirstChild("RemoteClick", true)
-				if remoteClick then break end
-			end
-		end
-	end
 	if not remoteClick then return false, "Waiting for shovel/drill" end
 
 	digRayParams.FilterDescendantsInstances = { char }
@@ -1205,58 +1221,6 @@ local function equipSlotOne(itemName)
 	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
-reEquipDigToolAfterRebirth = function(maxWait)
-	local deadline = os.clock() + (tonumber(maxWait) or 5.0)
-	local lastAttemptAt = 0
-
-	while runtime.active and os.clock() < deadline do
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local backpack = player:FindFirstChildOfClass("Backpack")
-
-		if hum then
-			cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
-		end
-
-		if hasDigToolEquipped(char) then
-			return true
-		end
-
-		if char and hum and backpack then
-			local candidate = pickBestOwnedDigTool(char, backpack)
-			if candidate and candidate.Parent == char then
-				return true
-			end
-
-			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
-				lastAttemptAt = os.clock()
-				task.wait(0.05)
-				if candidate.Parent == backpack and char.Parent then
-					cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
-					pcall(function()
-						hum:EquipTool(candidate)
-					end)
-				end
-
-				local equipEnd = math.min(deadline, os.clock() + 0.6)
-				while runtime.active and os.clock() < equipEnd do
-					local currentChar = player.Character
-					if currentChar and candidate.Parent == currentChar then
-						if candidate:FindFirstChild("RemoteClick", true) or hasDigToolEquipped(currentChar) then
-							return true
-						end
-					end
-					task.wait(0.06)
-				end
-			end
-		end
-
-		task.wait(0.12)
-	end
-
-	return false
-end
-
 local function scheduleBestShovelEquip(delaySeconds)
 	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
 	if runtime.pendingEquipScheduled then return end
@@ -1297,14 +1261,6 @@ end
 if player:FindFirstChildOfClass("Backpack") then hookBackpackInstantEquip(player:FindFirstChildOfClass("Backpack")) end
 trackConn(player.ChildAdded:Connect(function(c)
 	if runtime.active and c:IsA("Backpack") then hookBackpackInstantEquip(c) end
-end))
-
-trackConn(player.CharacterAdded:Connect(function()
-	if not runtime.active then return end
-	task.defer(function()
-		task.wait(0.15)
-		reEquipDigToolAfterRebirth(5.0)
-	end)
 end))
 
 local BACKPACK_CATALOG = {
@@ -1560,9 +1516,6 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local equipped = reEquipDigToolAfterRebirth(5.0)
-			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 0.5)
-			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
 		return false, "Rebirth not confirmed"
@@ -1580,7 +1533,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Timer watcher: pause 5 seconds before 0:00, wait 10 seconds after 0:00, then walk above nearest SandBlock
+-- Timer watcher: pause 5 seconds before 0:00, confirm teleport, wait 5 seconds, then walk above the nearest SandBlock
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
@@ -1596,10 +1549,6 @@ task.spawn(function()
 		if runtime.autoDig and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
-				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
-					runtime.digToolEquipRetryUntil = now + 0.75
-					reEquipDigToolAfterRebirth(2.0)
-				end
 				local dug, digErr = performAutoDig()
 				if dug then
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
