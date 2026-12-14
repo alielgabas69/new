@@ -291,8 +291,6 @@ local function anyToggleEnabled()
 		or runtime.autoRebirth or runtime.autoBuyCrate or runtime.autoOpenCrate
 end
 
-local reEquipDigToolAfterRebirth
-
 local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, -20, 0, 34)
@@ -323,11 +321,6 @@ local function createToggle(labelText, yPos, stateKey, defaultEnabled)
 		btn.BackgroundColor3 = nowEnabled and Color3.fromRGB(35, 130, 80) or Color3.fromRGB(36, 42, 56)
 		if stateKey == "autoDig" and nowEnabled then
 			runtime.digToolEquipRetryUntil = 0
-			if reEquipDigToolAfterRebirth then
-				task.defer(function()
-					reEquipDigToolAfterRebirth(2.0)
-				end)
-			end
 		end
 		if stateKey ~= "antiAfk" then
 			setStatus(anyToggleEnabled() and "Active" or "Idle")
@@ -1126,19 +1119,6 @@ local function performAutoDig()
 			if remoteClick then break end
 		end
 	end
-	if not remoteClick and reEquipDigToolAfterRebirth and os.clock() >= runtime.digToolEquipRetryUntil then
-		runtime.digToolEquipRetryUntil = os.clock() + 1.0
-		reEquipDigToolAfterRebirth(2.0)
-		char = player.Character
-		root = getRootPart()
-		if not char or not root then return false, "No character" end
-		for _, c in ipairs(char:GetChildren()) do
-			if c:IsA("Tool") then
-				remoteClick = c:FindFirstChild("RemoteClick", true)
-				if remoteClick then break end
-			end
-		end
-	end
 	if not remoteClick then return false, "Waiting for shovel/drill" end
 
 	digRayParams.FilterDescendantsInstances = { char }
@@ -1205,58 +1185,6 @@ local function equipSlotOne(itemName)
 	return (itemName and char and char:FindFirstChild(itemName) ~= nil) or (hum ~= nil and backpack ~= nil)
 end
 
-reEquipDigToolAfterRebirth = function(maxWait)
-	local deadline = os.clock() + (tonumber(maxWait) or 5.0)
-	local lastAttemptAt = 0
-
-	while runtime.active and os.clock() < deadline do
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local backpack = player:FindFirstChildOfClass("Backpack")
-
-		if hum then
-			cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
-		end
-
-		if hasDigToolEquipped(char) then
-			return true
-		end
-
-		if char and hum and backpack then
-			local candidate = pickBestOwnedDigTool(char, backpack)
-			if candidate and candidate.Parent == char then
-				return true
-			end
-
-			if candidate and candidate.Parent == backpack and os.clock() - lastAttemptAt >= 0.25 then
-				lastAttemptAt = os.clock()
-				task.wait(0.05)
-				if candidate.Parent == backpack and char.Parent then
-					cleanupExcessAnimationTracks(hum, MAX_SAFE_ANIM_TRACKS)
-					pcall(function()
-						hum:EquipTool(candidate)
-					end)
-				end
-
-				local equipEnd = math.min(deadline, os.clock() + 0.6)
-				while runtime.active and os.clock() < equipEnd do
-					local currentChar = player.Character
-					if currentChar and candidate.Parent == currentChar then
-						if candidate:FindFirstChild("RemoteClick", true) or hasDigToolEquipped(currentChar) then
-							return true
-						end
-					end
-					task.wait(0.06)
-				end
-			end
-		end
-
-		task.wait(0.12)
-	end
-
-	return false
-end
-
 local function scheduleBestShovelEquip(delaySeconds)
 	if not runtime.active or _G.SandHubRuntime ~= runtime then return end
 	if runtime.pendingEquipScheduled then return end
@@ -1297,14 +1225,6 @@ end
 if player:FindFirstChildOfClass("Backpack") then hookBackpackInstantEquip(player:FindFirstChildOfClass("Backpack")) end
 trackConn(player.ChildAdded:Connect(function(c)
 	if runtime.active and c:IsA("Backpack") then hookBackpackInstantEquip(c) end
-end))
-
-trackConn(player.CharacterAdded:Connect(function()
-	if not runtime.active then return end
-	task.defer(function()
-		task.wait(0.15)
-		reEquipDigToolAfterRebirth(5.0)
-	end)
 end))
 
 local BACKPACK_CATALOG = {
@@ -1560,9 +1480,6 @@ local function tryRebirth(coins)
 		if (coinsAfter ~= nil and coinsAfter < coins) or (nextCost ~= nil and nextCost ~= needed) or (coinsAfter == nil and nextCost == nil) then
 			resetUpgradeProgress()
 			if nextCost ~= nil then runtime.lastKnownRebirthCost = nextCost end
-			local equipped = reEquipDigToolAfterRebirth(5.0)
-			runtime.digToolEquipRetryUntil = equipped and 0 or (os.clock() + 0.5)
-			runtime.digCooldownUntil = 0
 			return true, "Rebirthed (items reset)"
 		end
 		return false, "Rebirth not confirmed"
@@ -1596,10 +1513,6 @@ task.spawn(function()
 		if runtime.autoDig and not runtime.busy and not runtime.timerPauseActive and runtime.phase ~= "timer_return" then
 			local now = os.clock()
 			if now >= runtime.digCooldownUntil and getRootPart() then
-				if not hasDigToolEquipped(player.Character) and reEquipDigToolAfterRebirth and now >= runtime.digToolEquipRetryUntil then
-					runtime.digToolEquipRetryUntil = now + 0.75
-					reEquipDigToolAfterRebirth(2.0)
-				end
 				local dug, digErr = performAutoDig()
 				if dug then
 					if runtime.phase ~= "sell" and runtime.phase ~= "rebirth" and runtime.phase ~= "timer_return" and not runtime.autoBuyCrate then
