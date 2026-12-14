@@ -1193,7 +1193,7 @@ local function scheduleBestShovelEquip(delaySeconds)
 		task.wait(delaySeconds or 0.08)
 		runtime.pendingEquipScheduled = false
 		if not runtime.active or _G.SandHubRuntime ~= runtime then return end
-		if not runtime.autoDig then return end
+		if not (runtime.autoUpgrade or runtime.autoRebirth or runtime.autoDig) then return end
 		local char = player.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local backpack = player:FindFirstChildOfClass("Backpack")
