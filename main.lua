@@ -34,9 +34,7 @@ end)()
 local DEFAULT_CRATE_COST_RUBIES = 1500
 local TARGET_CRATE_NAME = "Tier6Hat"
 local TIMER_PAUSE_BEFORE_ZERO_SECONDS = 5
-local TIMER_WALK_DELAY_SECONDS = 5
-local TIMER_TELEPORT_DETECT_DISTANCE = 40
-local TIMER_TELEPORT_WAIT_TIMEOUT = 30
+local TIMER_WALK_DELAY_SECONDS = 10
 local ANTI_AFK_INTERVAL_SECONDS = 600
 local MAX_SAFE_ANIM_TRACKS = 48
 
@@ -231,7 +229,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v0"
+titleBar.Text = "SAND AUTO HUB v0.1"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -949,59 +947,39 @@ local function runBackgroundTimerReturn()
 		runtime.timerPauseActive = true
 		runtime.phase = "timer_return"
 
-		-- Confirm that the game has moved the character out of the digging area.
-		-- A respawn also counts as a confirmed teleport.
-		local preTeleportPosition = runtime.savedDigPosition
-		local preTeleportCharacter = player.Character
-		local teleportDetected = false
-		local teleportWaitEnd = os.clock() + TIMER_TELEPORT_WAIT_TIMEOUT
-		while runtime.active and os.clock() < teleportWaitEnd do
-			local root = getRootPart()
-			local characterChanged = player.Character ~= nil and player.Character ~= preTeleportCharacter
-			local movedOut = root and preTeleportPosition
-				and (root.Position - preTeleportPosition).Magnitude >= TIMER_TELEPORT_DETECT_DISTANCE
-			if root and (characterChanged or movedOut) then
-				teleportDetected = true
-				break
-			end
-			setStatus("0:00 - waiting for game teleport...")
+		-- Wait a fixed 10 seconds after 0:00, then capture the current position.
+		local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
+		while runtime.active and os.clock() < waitEnd do
+			setStatus("0:00 - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s before sand search...")
 			task.wait(0.1)
 		end
 
+		-- Ensure the character is available, then record the position after the wait.
+		local characterReadyEnd = os.clock() + 8.0
+		local postWaitPosition = nil
+		while runtime.active and os.clock() < characterReadyEnd do
+			local char = player.Character
+			local root = getRootPart()
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if root and hum and hum.Health > 0 then
+				postWaitPosition = root.Position
+				break
+			end
+			task.wait(0.2)
+		end
+
 		local aboveSandCf
-		if runtime.active and teleportDetected then
-			-- The five-second delay begins only after teleport confirmation.
-			local waitEnd = os.clock() + TIMER_WALK_DELAY_SECONDS
-			while runtime.active and os.clock() < waitEnd do
-				setStatus("Teleport detected - waiting " .. tostring(math.max(0, math.ceil(waitEnd - os.clock()))) .. "s...")
-				task.wait(0.1)
-			end
-
-			local characterReadyEnd = os.clock() + 8.0
-			while runtime.active and os.clock() < characterReadyEnd do
-				local char = player.Character
-				local root = getRootPart()
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				if root and hum and hum.Health > 0 then break end
-				task.wait(0.2)
-			end
-
-			-- Capture the post-teleport position after the five-second wait.
-			local postTeleportRoot = getRootPart()
-			local postTeleportPosition = postTeleportRoot and postTeleportRoot.Position
-			if postTeleportPosition then
-				runtime.sandPartCache = nil
-				local searchEnd = os.clock() + 12.0
-				while runtime.active and os.clock() < searchEnd do
-					aboveSandCf = findAboveNearestSandBlock(postTeleportPosition)
-					if aboveSandCf then break end
-					task.wait(0.25)
-				end
-			else
-				setStatus("Teleport detected, but character position is unavailable")
+		if runtime.active and postWaitPosition then
+			setStatus("Position recorded - searching for nearest SandBlock...")
+			runtime.sandPartCache = nil
+			local searchEnd = os.clock() + 12.0
+			while runtime.active and os.clock() < searchEnd do
+				aboveSandCf = findAboveNearestSandBlock(postWaitPosition)
+				if aboveSandCf then break end
+				task.wait(0.25)
 			end
 		elseif runtime.active then
-			setStatus("Teleport not detected - sand walk cancelled")
+			setStatus("Character position unavailable after 10-second wait")
 		end
 
 		if runtime.active and aboveSandCf then
@@ -1011,7 +989,7 @@ local function runBackgroundTimerReturn()
 			else
 				setStatus("Could not reach SandBlock")
 			end
-		elseif runtime.active and teleportDetected then
+		elseif runtime.active and postWaitPosition then
 			setStatus("No SandBlocks part found")
 		end
 
@@ -1533,7 +1511,7 @@ local function runLockedPhase(phaseName, actionFn, onDone)
 	runtime.busy = false
 end
 
--- Timer watcher: pause 5 seconds before 0:00, confirm teleport, wait 5 seconds, then walk above the nearest SandBlock
+-- Timer watcher: pause 5 seconds before 0:00, wait 10 seconds after 0:00, record position, then walk above the nearest SandBlock
 task.spawn(function()
 	local r = getRootPart()
 	if r then runtime.savedDigCFrame, runtime.savedDigPosition = r.CFrame, r.Position end
