@@ -703,6 +703,73 @@ local function moveToCFrameSafe(cf, yLift)
 	return true
 end
 
+local function getSandBlockParts()
+	local now = os.clock()
+	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
+		local valid = {}
+		for _, part in ipairs(runtime.sandPartCache) do
+			if part and part.Parent and part:IsA("BasePart") then
+				table.insert(valid, part)
+			end
+		end
+		runtime.sandPartCache = valid
+		if #valid > 0 then return valid end
+	end
+
+	local parts = {}
+	local seen = {}
+	local function addPart(p)
+		if p and p:IsA("BasePart") and p.Parent and not seen[p] then
+			seen[p] = true
+			table.insert(parts, p)
+		end
+	end
+
+	local folder = workspace:FindFirstChild("SandBlocks")
+	if folder then
+		for _, d in ipairs(folder:GetDescendants()) do
+			addPart(d)
+		end
+	end
+
+	if #parts == 0 then
+		for _, d in ipairs(workspace:GetDescendants()) do
+			if d:IsA("BasePart") then
+				local lowName = string.lower(d.Name)
+				local parentLow = d.Parent and string.lower(d.Parent.Name) or ""
+				if d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+")
+					or string.find(lowName, "sand", 1, true)
+					or string.find(parentLow, "sand", 1, true) then
+					addPart(d)
+				end
+			end
+		end
+	end
+
+	runtime.sandPartCache = parts
+	runtime.sandPartCacheAt = now
+	return parts
+end
+
+local function findAboveNearestSandBlock(currentPos)
+	if not currentPos then return nil end
+	local parts = getSandBlockParts()
+	local nearest, bestDist = nil, math.huge
+	for _, p in ipairs(parts) do
+		if p and p.Parent and p:IsA("BasePart") then
+			local center = p.Position
+			local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
+			if dist < bestDist then
+				bestDist, nearest = dist, p
+			end
+		end
+	end
+	if not nearest then return nil end
+	local c = nearest.Position
+	local topY = c.Y + (nearest.Size.Y * 0.5)
+	return CFrame.new(c.X, topY, c.Z)
+end
+
 local function walkToSandBlock(aboveSandCf)
 	if not aboveSandCf then return false end
 
@@ -718,28 +785,30 @@ local function walkToSandBlock(aboveSandCf)
 	local function distanceTo(goal, root)
 		return (Vector3.new(goal.X, 0, goal.Z) - Vector3.new(root.Position.X, 0, root.Position.Z)).Magnitude
 	end
-	local function moveAndWait(goal, timeout)
+	local function moveAndWait(goal, timeout, arriveRadius)
+		local radius = arriveRadius or 1.5
 		local _, root, hum = getLiveCharacter()
 		if not root or not hum then return false end
 		hum:MoveTo(goal)
 		local deadline = os.clock() + timeout
 		while runtime.active and runtime.phase == "timer_return" and os.clock() < deadline do
-			local _, currentRoot = getLiveCharacter()
-			if not currentRoot then return false end
-			if distanceTo(goal, currentRoot) <= 3.5 then return true end
+			local _, currentRoot, currentHum = getLiveCharacter()
+			if not currentRoot or not currentHum then return false end
+			currentHum:MoveTo(goal)
+			if distanceTo(goal, currentRoot) <= radius then return true end
 			task.wait(0.1)
 		end
 		local _, finalRoot = getLiveCharacter()
-		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= 4.5
+		return finalRoot ~= nil and distanceTo(goal, finalRoot) <= math.max(radius + 0.5, 2.0)
 	end
 
 	local char, root, hum = getLiveCharacter()
 	if not root then return false end
-	if distanceTo(standGoal, root) <= 4.0 then
+	if distanceTo(standGoal, root) <= 1.5 then
 		restoreNormalHumanoidState(char, root, hum, false)
 		return true
 	end
-	setStatus("Walking to nearest SandBlock...")
+	setStatus("Walking to center of nearest SandBlock...")
 
 	local reached = false
 	for attempt = 1, 3 do
@@ -748,7 +817,7 @@ local function walkToSandBlock(aboveSandCf)
 		if not currentRoot then
 			task.wait(0.25)
 		else
-			local path = PathfindingService:CreatePath({ AgentRadius = 1.8, AgentHeight = 4.5, AgentCanJump = true })
+			local path = PathfindingService:CreatePath({ AgentRadius = 1.5, AgentHeight = 4.5, AgentCanJump = true })
 			local pathOk = pcall(function() path:ComputeAsync(currentRoot.Position, standGoal) end)
 			if pathOk and path.Status == Enum.PathStatus.Success then
 				local waypoints = path:GetWaypoints()
@@ -757,7 +826,7 @@ local function walkToSandBlock(aboveSandCf)
 					local _, liveRoot, liveHum = getLiveCharacter()
 					if not liveRoot or not liveHum then break end
 					local wp = waypoints[i]
-					if distanceTo(wp.Position, liveRoot) > 2.5 then
+					if distanceTo(wp.Position, liveRoot) > 1.5 then
 						if wp.Action == Enum.PathWaypointAction.Jump then
 							local isAirborne = false
 							pcall(function()
@@ -769,19 +838,14 @@ local function walkToSandBlock(aboveSandCf)
 							end
 						end
 						local timeout = math.clamp((wp.Position - liveRoot.Position).Magnitude / 8, 4, 10)
-						if not moveAndWait(wp.Position, timeout) then break end
+						if not moveAndWait(wp.Position, timeout, 1.5) then break end
 					end
 				end
 			end
 
 			local _, afterPathRoot = getLiveCharacter()
-			if afterPathRoot and distanceTo(standGoal, afterPathRoot) <= 4.5 then
-				reached = true
-				break
-			end
-
 			local directTimeout = math.clamp((afterPathRoot and (standGoal - afterPathRoot.Position).Magnitude or 20) / 6, 8, 18)
-			if moveAndWait(standGoal, directTimeout) then
+			if moveAndWait(standGoal, directTimeout, 1.5) then
 				reached = true
 				break
 			end
@@ -791,7 +855,7 @@ local function walkToSandBlock(aboveSandCf)
 
 	local doneChar, doneRoot, doneHum = getLiveCharacter()
 	restoreNormalHumanoidState(doneChar, doneRoot, doneHum, false)
-	return reached or (doneRoot ~= nil and distanceTo(standGoal, doneRoot) <= 6.0)
+	return reached or (doneRoot ~= nil and distanceTo(standGoal, doneRoot) <= 2.2)
 end
 
 local function findNearestSellHut(originPos)
@@ -858,52 +922,6 @@ local function readCurrentTimerSeconds()
 	return best
 end
 
-local function getSandBlockParts()
-	local now = os.clock()
-	if runtime.sandPartCache and now - (runtime.sandPartCacheAt or 0) < 2.0 then
-		local valid = {}
-		for _, part in ipairs(runtime.sandPartCache) do
-			if part and part.Parent and part:IsA("BasePart") then
-				table.insert(valid, part)
-			end
-		end
-		runtime.sandPartCache = valid
-		return valid
-	end
-
-	local parts = {}
-	local folder = workspace:FindFirstChild("SandBlocks")
-	if folder then
-		for _, d in ipairs(folder:GetDescendants()) do
-			if d:IsA("BasePart") then table.insert(parts, d) end
-		end
-	end
-	if #parts == 0 then
-		for _, d in ipairs(workspace:GetDescendants()) do
-			if d:IsA("BasePart") and d.Name:match("^%-?%d+,%s*%-?%d+%.?%d*,%s*%-?%d+") then
-				table.insert(parts, d)
-			end
-		end
-	end
-	runtime.sandPartCache = parts
-	runtime.sandPartCacheAt = now
-	return parts
-end
-
-local function findAboveNearestSandBlock(currentPos)
-	if not currentPos then return nil end
-	local parts = getSandBlockParts()
-	local nearest, bestDist = nil, math.huge
-	for _, p in ipairs(parts) do
-		if p and p.Parent then
-			local dist = (p.Position - currentPos).Magnitude
-			if dist < bestDist then bestDist, nearest = dist, p end
-		end
-	end
-	if not nearest then return nil end
-	return CFrame.new(nearest.Position.X, nearest.Position.Y + nearest.Size.Y * 0.5, nearest.Position.Z)
-end
-
 local function runBackgroundTimerReturn()
 	local now = os.clock()
 	local secs = readCurrentTimerSeconds()
@@ -960,7 +978,7 @@ local function runBackgroundTimerReturn()
 		if runtime.active and aboveSandCf then
 			if walkToSandBlock(aboveSandCf) then
 				runtime.savedDigPosition = aboveSandCf.Position
-				setStatus("Walked above nearest SandBlock")
+				setStatus("Walked above center of nearest SandBlock")
 			else
 				setStatus("Could not reach SandBlock")
 			end
