@@ -744,6 +744,9 @@ local function getSandBlockParts()
 	return parts
 end
 
+local MAX_SAND_SEARCH_RADIUS = 100
+local MAX_SAND_VERTICAL_DIFFERENCE = 60
+
 local function findAboveNearestSandBlock(currentPos)
 	if not currentPos then return nil end
 	local parts = getSandBlockParts()
@@ -751,9 +754,12 @@ local function findAboveNearestSandBlock(currentPos)
 	for _, p in ipairs(parts) do
 		if p and p.Parent and p:IsA("BasePart") then
 			local center = p.Position
-			local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
-			if dist < bestDist then
-				bestDist, nearest = dist, p
+			local verticalDist = math.abs(center.Y - currentPos.Y)
+			if verticalDist <= MAX_SAND_VERTICAL_DIFFERENCE then
+				local dist = (Vector3.new(center.X, 0, center.Z) - Vector3.new(currentPos.X, 0, currentPos.Z)).Magnitude
+				if dist <= MAX_SAND_SEARCH_RADIUS and dist < bestDist then
+					bestDist, nearest = dist, p
+				end
 			end
 		end
 	end
