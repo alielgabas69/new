@@ -229,7 +229,7 @@ local titleBar = Instance.new("TextLabel")
 titleBar.Size = UDim2.new(1, -65, 0, 34)
 titleBar.Position = UDim2.fromOffset(10, 0)
 titleBar.BackgroundTransparency = 1
-titleBar.Text = "SAND AUTO HUB v0.2"
+titleBar.Text = "SAND AUTO HUB v0.1"
 titleBar.TextColor3 = Color3.new(1, 1, 1)
 titleBar.Font = Enum.Font.GothamBold
 titleBar.TextSize = 13
@@ -630,31 +630,53 @@ local function performAutoOpenCrate()
 	local ownedCrates = getTier6HatAmount()
 	if ownedCrates ~= nil and ownedCrates <= 0 then return false, "No Tier6Hat crates to open" end
 	setStatus("Opening Tier6Hat crate...")
-
+	local opened = confirmChooseOpenIfVisible()
 	local openRemote = resolveOpenCrateRemote()
-	if not openRemote then return false, "SendOpenCrate remote not found" end
 	local crateInst = resolveTier6HatCrateInst() or TARGET_CRATE_NAME
 
-	local ok, err = pcall(function()
-		local args = runtime.capturedOpenArgs
-		if args and args.n and args.n > 0 then
-			local unpacked = { table.unpack(args, 1, args.n) }
-			if openRemote:IsA("RemoteEvent") then
-				openRemote:FireServer(table.unpack(unpacked))
-			elseif openRemote:IsA("RemoteFunction") then
-				openRemote:InvokeServer(table.unpack(unpacked))
+	if openRemote then
+		local ok, err = pcall(function()
+			local args = runtime.capturedOpenArgs
+			if args and args.n and args.n > 0 then
+				local unpacked = { table.unpack(args, 1, args.n) }
+				if openRemote:IsA("RemoteEvent") then openRemote:FireServer(table.unpack(unpacked))
+				elseif openRemote:IsA("RemoteFunction") then openRemote:InvokeServer(table.unpack(unpacked)) end
+			else
+				if openRemote:IsA("RemoteEvent") then
+					openRemote:FireServer(crateInst, 1)
+					task.wait(0.05)
+					openRemote:FireServer(crateInst)
+					task.wait(0.05)
+					openRemote:FireServer(TARGET_CRATE_NAME)
+				elseif openRemote:IsA("RemoteFunction") then
+					openRemote:InvokeServer(crateInst, 1)
+				end
 			end
-		else
-			if openRemote:IsA("RemoteEvent") then
-				openRemote:FireServer(crateInst, 1)
-			elseif openRemote:IsA("RemoteFunction") then
-				openRemote:InvokeServer(crateInst, 1)
-			end
-		end
-	end)
+		end)
+		if not ok and not opened then return false, "SendOpenCrate failed: " .. tostring(err) end
+		opened = true
+	end
 
-	if not ok then return false, "SendOpenCrate failed: " .. tostring(err) end
-	return true, "Opened Tier6Hat crate"
+	if opened then
+		task.wait(0.12)
+		confirmChooseOpenIfVisible()
+		local deadline, sawSpin = os.clock() + 6.0, false
+		while runtime.active and os.clock() < deadline do
+			confirmChooseOpenIfVisible()
+			local spinner = getGuiRoot({ "Inventory", "CrateSpinner", "Spinner" })
+			local spinning = spinner and ((spinner:IsA("GuiObject") and spinner.Visible) or (spinner.Parent and spinner.Parent:IsA("GuiObject") and spinner.Parent.Visible))
+			if spinning then
+				sawSpin = true
+				setStatus("Spinning crate...")
+			elseif sawSpin then
+				task.wait(0.2)
+				return true, "Opened Tier6Hat crate"
+			end
+			task.wait(0.12)
+		end
+		return true, "Opened Tier6Hat crate"
+	end
+	return false, "Open crate failed"
 end
 
 local function moveToCFrameSafe(cf, yLift)
